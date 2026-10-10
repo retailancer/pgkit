@@ -27,6 +27,12 @@ type Order struct {
 }
 
 func main() {
+	if err := run(); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func run() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
@@ -45,7 +51,7 @@ func main() {
 	if err != nil {
 		log.Printf("Could not connect to database (is it running?): %v", err)
 		log.Println("Exiting example gracefully since database is offline.")
-		return
+		return nil
 	}
 	defer db.Close()
 
@@ -63,7 +69,7 @@ func main() {
 		);
 	`)
 	if err != nil {
-		log.Fatalf("Failed to create table: %v", err)
+		return fmt.Errorf("Failed to create table: %w", err)
 	}
 	fmt.Println("Created table 'users'.")
 
@@ -77,7 +83,7 @@ func main() {
 		);
 	`)
 	if err != nil {
-		log.Fatalf("Failed to create orders table: %v", err)
+		return fmt.Errorf("Failed to create orders table: %w", err)
 	}
 	fmt.Println("Created table 'orders'.")
 
@@ -97,7 +103,7 @@ func main() {
 		},
 	})
 	if err != nil {
-		log.Fatalf("Insert failed: %v", err)
+		return fmt.Errorf("Insert failed: %w", err)
 	}
 	fmt.Printf("Alice inserted successfully! Generated ID: %s\n", aliceID)
 
@@ -112,7 +118,7 @@ func main() {
 		},
 	}, &user)
 	if err != nil {
-		log.Fatalf("Get user failed: %v", err)
+		return fmt.Errorf("Get user failed: %w", err)
 	}
 	fmt.Printf("Fetched User: %+v\n", user)
 
@@ -127,7 +133,7 @@ func main() {
 		},
 	})
 	if err != nil {
-		log.Fatalf("Upsert failed: %v", err)
+		return fmt.Errorf("Upsert failed: %w", err)
 	}
 
 	var updatedUser User
@@ -138,7 +144,7 @@ func main() {
 		},
 	}, &updatedUser)
 	if err != nil {
-		log.Fatalf("Verification query failed: %v", err)
+		return fmt.Errorf("Verification query failed: %w", err)
 	}
 	fmt.Printf("Fetched User after Upsert: %+v\n", updatedUser)
 
@@ -154,7 +160,7 @@ func main() {
 		},
 	})
 	if err != nil {
-		log.Fatalf("Failed to update status to banned: %v", err)
+		return fmt.Errorf("Failed to update status to banned: %w", err)
 	}
 
 	skippedID, err := client.Upsert(ctx, &query.Upsert{
@@ -170,7 +176,7 @@ func main() {
 		},
 	})
 	if err != nil {
-		log.Fatalf("Conditional Upsert failed: %v", err)
+		return fmt.Errorf("Conditional Upsert failed: %w", err)
 	}
 	fmt.Printf("Conditional Upsert returned ID: %q (expected empty because user is banned)\n", skippedID)
 
@@ -182,7 +188,7 @@ func main() {
 		},
 	}, &checkedUser)
 	if err != nil {
-		log.Fatalf("Verification query failed: %v", err)
+		return fmt.Errorf("Verification query failed: %w", err)
 	}
 	fmt.Printf("Fetched User after skipped Conditional Upsert: %+v\n", checkedUser)
 
@@ -193,7 +199,7 @@ func main() {
 		Where: &query.Filter{Eq: map[string]any{"id": aliceID}},
 	})
 	if err != nil {
-		log.Fatalf("Failed to reset Alice's status: %v", err)
+		return fmt.Errorf("Failed to reset Alice's status: %w", err)
 	}
 
 	// insert orders for Alice
@@ -206,7 +212,7 @@ func main() {
 		},
 	})
 	if err != nil {
-		log.Fatalf("Insert order 1 failed: %v", err)
+		return fmt.Errorf("Insert order 1 failed: %w", err)
 	}
 	_, err = client.Insert(ctx, &query.Insert{
 		Into: "orders",
@@ -216,7 +222,7 @@ func main() {
 		},
 	})
 	if err != nil {
-		log.Fatalf("Insert order 2 failed: %v", err)
+		return fmt.Errorf("Insert order 2 failed: %w", err)
 	}
 	fmt.Printf("Inserted 2 orders for Alice (first order ID: %s)\n", order1ID)
 
@@ -236,7 +242,7 @@ func main() {
 		},
 	}, &order)
 	if err != nil {
-		log.Fatalf("Get order with join failed: %v", err)
+		return fmt.Errorf("Get order with join failed: %w", err)
 	}
 	fmt.Printf("Order: id=%s total=%.2f\n", order.ID, order.Total)
 	if order.Customer != nil {
@@ -253,7 +259,7 @@ func main() {
 		Where: &query.Filter{Eq: map[string]any{"id": aliceID}},
 	}, &partialUser)
 	if err != nil {
-		log.Fatalf("Get user with omit failed: %v", err)
+		return fmt.Errorf("Get user with omit failed: %w", err)
 	}
 	fmt.Printf("Partial User (no email/status): id=%s name=%s email=%s status=%s\n",
 		partialUser.ID, partialUser.Name, partialUser.Email, partialUser.Status)
@@ -280,7 +286,7 @@ func main() {
 		},
 	}, &partialOrder)
 	if err != nil {
-		log.Fatalf("Get order with join omit failed: %v", err)
+		return fmt.Errorf("Get order with join omit failed: %w", err)
 	}
 	fmt.Printf("Order: id=%s total=%.2f\n", partialOrder.ID, partialOrder.Total)
 	if partialOrder.Customer != nil {
@@ -303,7 +309,7 @@ func main() {
 		return nil
 	})
 	if err != nil {
-		log.Fatalf("Each failed: %v", err)
+		return fmt.Errorf("Each failed: %w", err)
 	}
 	fmt.Printf("Streamed %d orders without buffering the full result set.\n", streamed)
 
@@ -320,7 +326,9 @@ func main() {
 		return err
 	})
 	if err != nil {
-		log.Fatalf("Transaction failed: %v", err)
+		return fmt.Errorf("Transaction failed: %w", err)
 	}
 	fmt.Println("Transaction committed successfully (Bob created).")
+
+	return nil
 }
