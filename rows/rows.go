@@ -15,7 +15,12 @@ import (
 type RowScanner struct {
 	rows    pgx.Rows
 	columns []string
-	values  []any
+	// values holds the destinations handed to Rows.Scan; each element is a *any
+	// pointing into raw. Both slices are reused across rows to avoid per-row
+	// allocation. Values must be []any (not []*any) so it can be spread into
+	// Rows.Scan's variadic dest parameter.
+	values []any
+	raw    []any
 }
 
 // NewRowScanner prepares a scanner for the given cursor.
@@ -25,10 +30,16 @@ func NewRowScanner(rows pgx.Rows) *RowScanner {
 	for i, f := range fields {
 		columns[i] = f.Name
 	}
+	raw := make([]any, len(fields))
+	values := make([]any, len(fields))
+	for i := range raw {
+		values[i] = &raw[i]
+	}
 	return &RowScanner{
 		rows:    rows,
 		columns: columns,
-		values:  make([]any, len(fields)),
+		values:  values,
+		raw:     raw,
 	}
 }
 
@@ -52,12 +63,12 @@ func (s *RowScanner) Row(dest *map[string]any) error {
 	m := *dest
 
 	for i, col := range s.columns {
-		if i >= len(s.values) {
+		if i >= len(s.raw) {
 			m[col] = nil
 			continue
 		}
 
-		val := s.values[i]
+		val := s.raw[i]
 		if val == nil {
 			m[col] = nil
 			continue
