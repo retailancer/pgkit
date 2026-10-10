@@ -5,32 +5,38 @@ import (
 	"strings"
 )
 
-// NestRelations processes flat map rows containing double-underscore keys (e.g. alias__col)
-// and moves them into nested maps under the alias key.
+// NestRelations processes flat map rows and moves them into nested maps.
 func NestRelations(rows []map[string]any) []map[string]any {
 	for _, r := range rows {
-		var toDelete []string
-		for k, v := range r {
-			if strings.Contains(k, "__") {
-				parts := strings.SplitN(k, "__", 2)
-				alias := parts[0]
-				field := parts[1]
-
-				if _, ok := r[alias]; !ok {
-					r[alias] = map[string]any{}
-				}
-
-				if nestedMap, ok := r[alias].(map[string]any); ok {
-					nestedMap[field] = v
-				}
-				toDelete = append(toDelete, k)
-			}
-		}
-		for _, k := range toDelete {
-			delete(r, k)
-		}
+		NestRow(r)
 	}
 	return rows
+}
+
+// NestRow performs the same transformation as NestRelations for a single row,
+// mutating it in place.
+func NestRow(r map[string]any) {
+	var toDelete []string
+	for k, v := range r {
+		if !strings.Contains(k, "__") {
+			continue
+		}
+		parts := strings.SplitN(k, "__", 2)
+		alias := parts[0]
+		field := parts[1]
+
+		if _, ok := r[alias]; !ok {
+			r[alias] = map[string]any{}
+		}
+
+		if nestedMap, ok := r[alias].(map[string]any); ok {
+			nestedMap[field] = v
+		}
+		toDelete = append(toDelete, k)
+	}
+	for _, k := range toDelete {
+		delete(r, k)
+	}
 }
 
 // AggregateRows merges multiple duplicate parent rows resulting from one-to-many joins

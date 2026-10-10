@@ -7,54 +7,103 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// ScanRows converts a pgx.Rows result set into a slice of maps, automatically parsing
-// common database types like JSON/JSONB and arrays.
-func ScanRows(rows pgx.Rows) ([]map[string]any, error) {
+// RowScanner converts a pgx.Rows cursor into row-by-row maps, parsing JSON/JSONB
+// values on the way. It holds the column metadata and a reusable values buffer so
+// that streaming iteration does not reallocate per row.
+//
+// A RowScanner is not safe for concurrent use.
+type RowScanner struct {
+	rows    pgx.Rows
+	columns []string
+	values  []any
+}
+
+// NewRowScanner prepares a scanner for the given cursor.
+func NewRowScanner(rows pgx.Rows) *RowScanner {
 	fields := rows.FieldDescriptions()
 	columns := make([]string, len(fields))
 	for i, f := range fields {
 		columns[i] = f.Name
 	}
+	return &RowScanner{
+		rows:    rows,
+		columns: columns,
+		values:  make([]any, len(fields)),
+	}
+}
 
-	var results []map[string]any
+// Next advances to the next row. It returns false when the cursor is exhausted.
+func (s *RowScanner) Next() bool {
+	return s.rows.Next()
+}
 
-	for rows.Next() {
-		values, err := rows.Values()
-		if err != nil {
-			return nil, err
+// Row scans the current row into dest, which must be a map[string]any or a
+// pointer to one. The map is cleared first, so reusing one map across rows is safe.
+func (s *RowScanner) Row(dest *map[string]any) error {
+	if err := s.rows.Scan(s.values...); err != nil {
+		return err
+	}
+
+	if *dest == nil {
+		*dest = make(map[string]any, len(s.columns))
+	} else {
+		clear(*dest)
+	}
+	m := *dest
+
+	for i, col := range s.columns {
+		if i >= len(s.values) {
+			m[col] = nil
+			continue
 		}
 
-		rowMap := make(map[string]any)
-		for i, col := range columns {
-			if i >= len(values) {
-				rowMap[col] = nil
-				continue
-			}
+		val := s.values[i]
+		if val == nil {
+			m[col] = nil
+			continue
+		}
 
-			val := values[i]
-			if val == nil {
-				rowMap[col] = nil
-				continue
-			}
-
-			// handle JSON/JSONB fields that are scanned as raw []byte
-			if b, ok := val.([]byte); ok {
-				strVal := string(b)
-				if (strings.HasPrefix(strVal, "{") && strings.HasSuffix(strVal, "}")) ||
-					(strings.HasPrefix(strVal, "[") && strings.HasSuffix(strVal, "]")) {
-					var jsonParsed any
-					if err := json.Unmarshal(b, &jsonParsed); err == nil {
-						rowMap[col] = jsonParsed
-						continue
-					}
+		// handle JSON/JSONB fields that are scanned as raw []byte
+		if b, ok := val.([]byte); ok {
+			strVal := string(b)
+			if (strings.HasPrefix(strVal, "{") && strings.HasSuffix(strVal, "}")) ||
+				(strings.HasPrefix(strVal, "[") && strings.HasSuffix(strVal, "]")) {
+				var jsonParsed any
+				if err := json.Unmarshal(b, &jsonParsed); err == nil {
+					m[col] = jsonParsed
+					continue
 				}
-				rowMap[col] = strVal
-			} else {
-				rowMap[col] = val
 			}
+			m[col] = strVal
+		} else {
+			m[col] = val
+		}
+	}
+	return nil
+}
+
+// Err returns any error encountered while iterating.
+func (s *RowScanner) Err() error {
+	return s.rows.Err()
+}
+
+// ScanRows converts a pgx.Rows result set into a slice of maps, automatically parsing
+// common database types like JSON/JSONB and arrays.
+//
+// The whole result set is held in memory. For large result sets prefer Each, which
+// streams row by row.
+func ScanRows(rows pgx.Rows) ([]map[string]any, error) {
+	scanner := NewRowScanner(rows)
+
+	results := make([]map[string]any, 0, 64)
+
+	for scanner.Next() {
+		var rowMap map[string]any
+		if err := scanner.Row(&rowMap); err != nil {
+			return nil, err
 		}
 		results = append(results, rowMap)
 	}
 
-	return results, rows.Err()
+	return results, scanner.Err()
 }
