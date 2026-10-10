@@ -2,17 +2,8 @@ package query
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"reflect"
-)
-
-var (
-	// ErrInvalidPointer is returned when the scan destination is not a pointer.
-	ErrInvalidPointer = errors.New("pgkit: destination must be a non-nil pointer")
-
-	// ErrDataCannotBeScanned is returned when query result shape doesn't match scan destination structure.
-	ErrDataCannotBeScanned = errors.New("pgkit: data cannot be scanned")
 )
 
 // Result wraps query execution data and metadata.
@@ -50,7 +41,7 @@ func (r *Result) ScanAt(dest any, index int) error {
 		return ErrDataCannotBeScanned
 	}
 	if index < 0 || index >= sliceVal.Len() {
-		return fmt.Errorf("index %d out of bounds (length %d)", index, sliceVal.Len())
+		return NewFieldError(ErrIndexOutOfBounds, "index %d out of bounds (length %d)", index, sliceVal.Len())
 	}
 	item := sliceVal.Index(index).Interface()
 	b, err := json.Marshal(item)
@@ -96,7 +87,7 @@ func (r *Result) ScanIncludedAt(dest any, index int, joinAlias string) error {
 		return ErrDataCannotBeScanned
 	}
 	if index < 0 || index >= sliceVal.Len() {
-		return fmt.Errorf("index %d out of bounds (length %d)", index, sliceVal.Len())
+		return NewFieldError(ErrIndexOutOfBounds, "index %d out of bounds (length %d)", index, sliceVal.Len())
 	}
 	row := sliceVal.Index(index).Interface()
 	m, ok := row.(map[string]any)
@@ -108,6 +99,21 @@ func (r *Result) ScanIncludedAt(dest any, index int, joinAlias string) error {
 		return nil
 	}
 	b, err := json.Marshal(relationData)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(b, dest)
+}
+
+// ScanRow unmarshals a single row map into dest.
+func ScanRow(row map[string]any, dest any) error {
+	if dest == nil || reflect.TypeOf(dest).Kind() != reflect.Ptr {
+		return ErrInvalidPointer
+	}
+	if row == nil {
+		return nil
+	}
+	b, err := json.Marshal(row)
 	if err != nil {
 		return err
 	}
