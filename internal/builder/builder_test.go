@@ -2,6 +2,8 @@ package builder
 
 import (
 	"context"
+	"errors"
+	"strings"
 	"testing"
 
 	"github.com/retailancer/pgkit/internal/sqlutil"
@@ -468,5 +470,316 @@ func TestBuildExpr(t *testing.T) {
 	expectedUpsert := `INSERT INTO "public"."users" ("attempts", "email") VALUES (attempts + 1, $1) ON CONFLICT ("email") DO UPDATE SET "attempts" = EXCLUDED."attempts" RETURNING *`
 	if sqlStr != expectedUpsert {
 		t.Errorf("unexpected SQL for upsert: got %q, want %q", sqlStr, expectedUpsert)
+	}
+}
+
+func TestBuildGetSoftDeleteSkippedWhenColumnAbsent(t *testing.T) {
+	q := &query.Get{From: "audit_log"}
+
+	resolver := func(_ context.Context, table string) ([]string, error) {
+		// audit_log has no deleted_at column
+		return []string{"id", "action", "created_at"}, nil
+	}
+
+	pt := &ParamTracker{}
+	sqlStr, err := Build(context.Background(), q, pt, "public", "deleted_at", false, resolver)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	expected := `SELECT "audit_log".* FROM "public"."audit_log"`
+	if sqlStr != expected {
+		t.Errorf("unexpected SQL:\ngot:  %s\nwant: %s", sqlStr, expected)
+	}
+}
+
+func TestBuildGetSoftDeleteAppliedWhenColumnPresent(t *testing.T) {
+	q := &query.Get{From: "users"}
+
+	resolver := func(_ context.Context, table string) ([]string, error) {
+		return []string{"id", "name", "deleted_at"}, nil
+	}
+
+	pt := &ParamTracker{}
+	sqlStr, err := Build(context.Background(), q, pt, "public", "deleted_at", false, resolver)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	expected := `SELECT "users".* FROM "public"."users" WHERE "public"."users"."deleted_at" IS NULL`
+	if sqlStr != expected {
+		t.Errorf("unexpected SQL:\ngot:  %s\nwant: %s", sqlStr, expected)
+	}
+}
+
+func TestBuildGetSoftDeleteAppliedWithNilResolver(t *testing.T) {
+	q := &query.Get{From: "users"}
+
+	pt := &ParamTracker{}
+	sqlStr, err := Build(context.Background(), q, pt, "public", "deleted_at", false, nil)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	expected := `SELECT "users".* FROM "public"."users" WHERE "public"."users"."deleted_at" IS NULL`
+	if sqlStr != expected {
+		t.Errorf("unexpected SQL:\ngot:  %s\nwant: %s", sqlStr, expected)
+	}
+}
+
+func TestBuildAggregateSoftDeleteSkippedWhenColumnAbsent(t *testing.T) {
+	q := &query.Aggregate{From: "audit_log", Count: []string{"id"}}
+
+	resolver := func(_ context.Context, table string) ([]string, error) {
+		return []string{"id", "action"}, nil
+	}
+
+	pt := &ParamTracker{}
+	sqlStr, err := Build(context.Background(), q, pt, "public", "deleted_at", false, resolver)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	expected := `SELECT COALESCE(COUNT("audit_log"."id"), 0)::float AS "id__count" FROM "public"."audit_log"`
+	if sqlStr != expected {
+		t.Errorf("unexpected SQL:\ngot:  %s\nwant: %s", sqlStr, expected)
+	}
+}
+
+func TestBuildSoftDeleteErrorsWhenColumnAbsent(t *testing.T) {
+	q := &query.Delete{From: "audit_log", Soft: true}
+
+	resolver := func(_ context.Context, table string) ([]string, error) {
+		return []string{"id", "action"}, nil
+	}
+
+	pt := &ParamTracker{}
+	_, err := Build(context.Background(), q, pt, "public", "deleted_at", false, resolver)
+	if err == nil {
+		t.Fatal("expected error when soft deleting a table without the soft-delete column")
+	}
+	if !errors.Is(err, query.ErrColumnNotFound) {
+		t.Errorf("expected ErrColumnNotFound, got %v", err)
+	}
+
+	var se *query.SchemaError
+	if !errors.As(err, &se) {
+		t.Fatalf("expected *query.SchemaError, got %T", err)
+	}
+	if se.Table != "audit_log" || se.Column != "deleted_at" {
+		t.Errorf("unexpected SchemaError context: table=%q column=%q", se.Table, se.Column)
+	}
+}
+
+func TestBuildSoftDeleteSucceedsWhenColumnPresent(t *testing.T) {
+	q := &query.Delete{From: "users", Soft: true}
+
+	resolver := func(_ context.Context, table string) ([]string, error) {
+		return []string{"id", "deleted_at"}, nil
+	}
+
+	pt := &ParamTracker{}
+	sqlStr, err := Build(context.Background(), q, pt, "public", "deleted_at", false, resolver)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if !strings.Contains(sqlStr, `UPDATE "public"."users" SET "deleted_at" = $1`) {
+		t.Errorf("unexpected SQL: %s", sqlStr)
+	}
+}
+
+func TestBuildSoftDeleteNotConfigured(t *testing.T) {
+	q := &query.Delete{From: "users", Soft: true}
+
+	pt := &ParamTracker{}
+	_, err := Build(context.Background(), q, pt, "public", "", false, nil)
+	if !errors.Is(err, query.ErrSoftDeleteNotConfigured) {
+		t.Errorf("expected ErrSoftDeleteNotConfigured, got %v", err)
+	}
+}
+
+func TestBuildInsertSkipsUpdatedAtWhenColumnAbsent(t *testing.T) {
+	q := &query.Insert{Into: "events", Data: map[string]any{"name": "signup"}}
+
+	resolver := func(_ context.Context, table string) ([]string, error) {
+		return []string{"id", "name"}, nil // no updated_at
+	}
+
+	pt := &ParamTracker{}
+	sqlStr, err := Build(context.Background(), q, pt, "public", "", true, resolver)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if strings.Contains(sqlStr, "updated_at") {
+		t.Errorf("expected updated_at to be skipped, got: %s", sqlStr)
+	}
+}
+
+func TestBuildInsertAppliesUpdatedAtWhenColumnPresent(t *testing.T) {
+	q := &query.Insert{Into: "events", Data: map[string]any{"name": "signup"}}
+
+	resolver := func(_ context.Context, table string) ([]string, error) {
+		return []string{"id", "name", "updated_at"}, nil
+	}
+
+	pt := &ParamTracker{}
+	sqlStr, err := Build(context.Background(), q, pt, "public", "", true, resolver)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if !strings.Contains(sqlStr, `"updated_at"`) {
+		t.Errorf("expected updated_at to be applied, got: %s", sqlStr)
+	}
+}
+
+func TestBuildInsertExplicitUpdatedAtErrorsWhenColumnAbsent(t *testing.T) {
+	yes := true
+	q := &query.Insert{
+		Into:         "events",
+		Data:         map[string]any{"name": "signup"},
+		SetUpdatedAt: &yes,
+	}
+
+	resolver := func(_ context.Context, table string) ([]string, error) {
+		return []string{"id", "name"}, nil // no updated_at
+	}
+
+	pt := &ParamTracker{}
+	_, err := Build(context.Background(), q, pt, "public", "", false, resolver)
+	if !errors.Is(err, query.ErrColumnNotFound) {
+		t.Errorf("expected ErrColumnNotFound, got %v", err)
+	}
+}
+
+func TestBuildUpdateSkipsUpdatedAtWhenColumnAbsent(t *testing.T) {
+	q := &query.Update{Table: "events", Data: map[string]any{"name": "x"}}
+
+	resolver := func(_ context.Context, table string) ([]string, error) {
+		return []string{"id", "name"}, nil
+	}
+
+	pt := &ParamTracker{}
+	sqlStr, err := Build(context.Background(), q, pt, "public", "", true, resolver)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if strings.Contains(sqlStr, "updated_at") {
+		t.Errorf("expected updated_at to be skipped, got: %s", sqlStr)
+	}
+}
+
+func TestBuildUpsertSkipsUpdatedAtWhenColumnAbsent(t *testing.T) {
+	q := &query.Upsert{
+		Into:       "events",
+		ConflictOn: []string{"email"},
+		Data:       map[string]any{"email": "a@b.c"},
+	}
+
+	resolver := func(_ context.Context, table string) ([]string, error) {
+		return []string{"id", "email"}, nil
+	}
+
+	pt := &ParamTracker{}
+	sqlStr, err := Build(context.Background(), q, pt, "public", "", true, resolver)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if strings.Contains(sqlStr, "updated_at") {
+		t.Errorf("expected updated_at to be skipped, got: %s", sqlStr)
+	}
+}
+
+func TestBuildInsertManySkipsUpdatedAtWhenColumnAbsent(t *testing.T) {
+	q := &query.InsertMany{
+		Into:   "events",
+		Fields: []string{"name"},
+		Values: [][]any{{"a"}, {"b"}},
+	}
+
+	resolver := func(_ context.Context, table string) ([]string, error) {
+		return []string{"id", "name"}, nil
+	}
+
+	pt := &ParamTracker{}
+	sqlStr, err := Build(context.Background(), q, pt, "public", "", true, resolver)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if strings.Contains(sqlStr, "updated_at") {
+		t.Errorf("expected updated_at to be skipped, got: %s", sqlStr)
+	}
+}
+
+func TestTypedErrorsAreCheckable(t *testing.T) {
+	cases := []struct {
+		name string
+		run  func() error
+		want error
+	}{
+		{
+			name: "selection conflict",
+			run: func() error {
+				_, err := Build(context.Background(),
+					&query.Get{From: "users", Selection: []string{"id"}, Omit: []string{"email"}},
+					&ParamTracker{}, "public", "", false, nil)
+				return err
+			},
+			want: query.ErrSelectionConflict,
+		},
+		{
+			name: "empty join On",
+			run: func() error {
+				_, err := Build(context.Background(),
+					&query.Get{From: "orders", Include: []query.Join{{From: "users"}}},
+					&ParamTracker{}, "public", "", false, nil)
+				return err
+			},
+			want: query.ErrJoinConditionMissing,
+		},
+		{
+			name: "empty update data",
+			run: func() error {
+				_, err := Build(context.Background(),
+					&query.Update{Table: "users"},
+					&ParamTracker{}, "public", "", false, nil)
+				return err
+			},
+			want: query.ErrEmptyData,
+		},
+		{
+			name: "empty conflict on",
+			run: func() error {
+				_, err := Build(context.Background(),
+					&query.Upsert{Into: "users", Data: map[string]any{"a": 1}},
+					&ParamTracker{}, "public", "", false, nil)
+				return err
+			},
+			want: query.ErrEmptyConflictOn,
+		},
+		{
+			name: "resolver required",
+			run: func() error {
+				_, err := Build(context.Background(),
+					&query.Get{From: "users", Omit: []string{"email"}},
+					&ParamTracker{}, "public", "", false, nil)
+				return err
+			},
+			want: query.ErrResolverRequired,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := tc.run()
+			if err == nil {
+				t.Fatal("expected an error, got nil")
+			}
+			if !errors.Is(err, tc.want) {
+				t.Errorf("errors.Is(err, %v) = false; err = %v", tc.want, err)
+			}
+		})
 	}
 }

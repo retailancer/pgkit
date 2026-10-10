@@ -38,19 +38,19 @@ func Build(
 	case *query.Get:
 		return buildGet(ctx, queryObj, pt, searchPath, softDeleteCol, resolveColumns)
 	case *query.Insert:
-		return buildInsert(queryObj, pt, searchPath, autoUpdatedAt)
+		return buildInsert(ctx, queryObj, pt, searchPath, autoUpdatedAt, resolveColumns)
 	case *query.InsertMany:
-		return buildInsertMany(queryObj, pt, searchPath, autoUpdatedAt)
+		return buildInsertMany(ctx, queryObj, pt, searchPath, autoUpdatedAt, resolveColumns)
 	case *query.Upsert:
-		return buildUpsert(queryObj, pt, searchPath, autoUpdatedAt)
+		return buildUpsert(ctx, queryObj, pt, searchPath, autoUpdatedAt, resolveColumns)
 	case *query.Update:
-		return buildUpdate(queryObj, pt, searchPath, autoUpdatedAt)
+		return buildUpdate(ctx, queryObj, pt, searchPath, autoUpdatedAt, resolveColumns)
 	case *query.Delete:
-		return buildDelete(queryObj, pt, searchPath, softDeleteCol)
+		return buildDelete(ctx, queryObj, pt, searchPath, softDeleteCol, resolveColumns)
 	case *query.Aggregate:
 		return buildAggregate(ctx, queryObj, pt, searchPath, softDeleteCol, resolveColumns)
 	default:
-		return "", fmt.Errorf("unsupported query type: %T", q)
+		return "", query.NewFieldError(query.ErrUnsupportedQuery, "unsupported query type: %T", q)
 	}
 }
 
@@ -69,6 +69,47 @@ func shouldSetUpdatedAt(setUpdatedAt *bool, autoUpdatedAt bool) bool {
 		return *setUpdatedAt
 	}
 	return autoUpdatedAt
+}
+
+const updatedAtColumn = "updated_at"
+
+func shouldApplyUpdatedAt(ctx context.Context, setUpdatedAt *bool, autoUpdatedAt bool, schema, table string, resolveColumns ColumnResolver) (bool, error) {
+	if !shouldSetUpdatedAt(setUpdatedAt, autoUpdatedAt) {
+		return false, nil
+	}
+	explicit := setUpdatedAt != nil && *setUpdatedAt
+	exists, err := columnExists(ctx, resolveColumns, table, updatedAtColumn)
+	if err != nil {
+		return false, err
+	}
+	if !exists {
+		if explicit {
+			return false, query.NewSchemaError(query.ErrColumnNotFound, schema, table, updatedAtColumn, "SetUpdatedAt")
+		}
+		return false, nil
+	}
+	return true, nil
+}
+
+func columnExists(ctx context.Context, resolveColumns ColumnResolver, table, col string) (bool, error) {
+	if resolveColumns == nil {
+		return true, nil
+	}
+	cols, err := resolveColumns(ctx, table)
+	if err != nil {
+		return false, err
+	}
+	if len(cols) == 0 {
+		return true, nil
+	}
+	return slices.Contains(cols, col), nil
+}
+
+func shouldApplySoftDelete(ctx context.Context, includeDeleted *bool, table, softDeleteCol string, resolveColumns ColumnResolver) (bool, error) {
+	if !shouldFilterSoftDelete(includeDeleted, softDeleteCol) {
+		return false, nil
+	}
+	return columnExists(ctx, resolveColumns, table, softDeleteCol)
 }
 
 func buildGet(
@@ -99,15 +140,15 @@ func buildGet(
 
 	var selectionParts []string
 	if len(q.Omit) > 0 && len(q.Selection) > 0 {
-		return "", fmt.Errorf("pgkit: Selection and Omit cannot both be set on Get for table %q", q.From)
+		return "", query.NewSchemaError(query.ErrSelectionConflict, schema, q.From, "", "Get.Selection/Omit")
 	}
 	if len(q.Omit) > 0 {
 		if resolveColumns == nil {
-			return "", fmt.Errorf("pgkit: Omit requires a column resolver (use DB.Client for queries)")
+			return "", query.NewFieldError(query.ErrResolverRequired, "Omit on %q requires a column resolver (use DB.Client for queries)", q.From)
 		}
 		allCols, err := resolveColumns(ctx, q.From)
 		if err != nil {
-			return "", fmt.Errorf("pgkit: failed to resolve columns for table %q: %w", q.From, err)
+			return "", fmt.Errorf("%w: table %q: %w", query.ErrColumnLookupFailed, q.From, err)
 		}
 		omitSet := make(map[string]bool, len(q.Omit))
 		for _, ex := range q.Omit {
@@ -119,7 +160,7 @@ func buildGet(
 			}
 		}
 		if len(selectionParts) == 0 {
-			return "", fmt.Errorf("pgkit: all columns omitted from table %q", q.From)
+			return "", query.NewSchemaError(query.ErrAllColumnsOmitted, schema, q.From, "", "Get.Omit")
 		}
 	} else {
 		for _, v := range q.Selection {
@@ -136,15 +177,15 @@ func buildGet(
 			alias = v.From
 		}
 		if len(v.Omit) > 0 && len(v.Selection) > 0 {
-			return "", fmt.Errorf("pgkit: Selection and Omit cannot both be set on Join for table %q", v.From)
+			return "", query.NewSchemaError(query.ErrSelectionConflict, schema, v.From, "", "Join.Selection/Omit")
 		}
 		if len(v.Omit) > 0 {
 			if resolveColumns == nil {
-				return "", fmt.Errorf("pgkit: Join Omit requires a column resolver (use DB.Client for queries)")
+				return "", query.NewFieldError(query.ErrResolverRequired, "Omit on join table %q requires a column resolver (use DB.Client for queries)", v.From)
 			}
 			cols, err := resolveColumns(ctx, v.From)
 			if err != nil {
-				return "", fmt.Errorf("pgkit: failed to resolve columns for join table %q: %w", v.From, err)
+				return "", fmt.Errorf("%w: join table %q: %w", query.ErrColumnLookupFailed, v.From, err)
 			}
 			omitSet := make(map[string]bool, len(v.Omit))
 			for _, ex := range v.Omit {
@@ -157,7 +198,7 @@ func buildGet(
 				}
 			}
 			if len(filtered) == 0 {
-				return "", fmt.Errorf("pgkit: all columns omitted from join table %q", v.From)
+				return "", query.NewSchemaError(query.ErrAllColumnsOmitted, schema, v.From, "", "Join.Omit")
 			}
 			for _, col := range filtered {
 				selectionParts = append(selectionParts, fmt.Sprintf("%s AS %s", sqlutil.QuoteIdent(alias, col), sqlutil.QuoteIdent(alias+"__"+col)))
@@ -166,7 +207,7 @@ func buildGet(
 			if resolveColumns != nil {
 				cols, err := resolveColumns(ctx, v.From)
 				if err != nil {
-					return "", fmt.Errorf("pgkit: failed to resolve columns for join table %q: %w", v.From, err)
+					return "", fmt.Errorf("%w: join table %q: %w", query.ErrColumnLookupFailed, v.From, err)
 				}
 				if len(cols) == 0 {
 					selectionParts = append(selectionParts, fmt.Sprintf("%s AS %s", sqlutil.QuoteIdent(alias, "id"), sqlutil.QuoteIdent(alias+"__id")))
@@ -195,7 +236,7 @@ func buildGet(
 			alias = v.From
 		}
 		if len(v.On) == 0 {
-			return "", fmt.Errorf("pgkit: join on table %q requires at least one On condition", v.From)
+			return "", query.NewSchemaError(query.ErrJoinConditionMissing, schema, v.From, "", "Join.On")
 		}
 		joinType := v.Type
 		if joinType == "" {
@@ -220,7 +261,11 @@ func buildGet(
 
 	var whereParts []string
 
-	if shouldFilterSoftDelete(q.IncludeDeleted, softDeleteCol) {
+	applySoftDelete, err := shouldApplySoftDelete(ctx, q.IncludeDeleted, q.From, softDeleteCol, resolveColumns)
+	if err != nil {
+		return "", err
+	}
+	if applySoftDelete {
 		whereParts = append(whereParts, fmt.Sprintf("%s IS NULL", sqlutil.QuoteIdent(schema, q.From, softDeleteCol)))
 	}
 
@@ -316,7 +361,7 @@ func buildGet(
 	return queryStr.String(), nil
 }
 
-func buildInsert(q *query.Insert, pt *ParamTracker, schema string, autoUpdatedAt bool) (string, error) {
+func buildInsert(ctx context.Context, q *query.Insert, pt *ParamTracker, schema string, autoUpdatedAt bool, resolveColumns ColumnResolver) (string, error) {
 	var queryStr strings.Builder
 	queryStr.WriteString("INSERT INTO ")
 	queryStr.WriteString(sqlutil.QuoteIdent(schema, q.Into))
@@ -342,10 +387,14 @@ func buildInsert(q *query.Insert, pt *ParamTracker, schema string, autoUpdatedAt
 		valParts = append(valParts, placeholder)
 	}
 
-	if shouldSetUpdatedAt(q.SetUpdatedAt, autoUpdatedAt) {
-		colParts = append(colParts, sqlutil.QuoteIdent("updated_at"))
+	applyUpdatedAt, err := shouldApplyUpdatedAt(ctx, q.SetUpdatedAt, autoUpdatedAt, schema, q.Into, resolveColumns)
+	if err != nil {
+		return "", err
+	}
+	if applyUpdatedAt {
+		colParts = append(colParts, sqlutil.QuoteIdent(updatedAtColumn))
 		placeholder := pt.Next(time.Now())
-		if t, ok := q.Types["updated_at"]; ok {
+		if t, ok := q.Types[updatedAtColumn]; ok {
 			placeholder += "::" + t
 		} else {
 			placeholder += "::timestamptz"
@@ -361,9 +410,9 @@ func buildInsert(q *query.Insert, pt *ParamTracker, schema string, autoUpdatedAt
 	return queryStr.String(), nil
 }
 
-func buildInsertMany(q *query.InsertMany, pt *ParamTracker, schema string, autoUpdatedAt bool) (string, error) {
+func buildInsertMany(ctx context.Context, q *query.InsertMany, pt *ParamTracker, schema string, autoUpdatedAt bool, resolveColumns ColumnResolver) (string, error) {
 	if len(q.Values) == 0 {
-		return "", fmt.Errorf("no values provided for insert many")
+		return "", query.NewFieldError(query.ErrEmptyValues, "no values provided for insert many")
 	}
 
 	var queryStr strings.Builder
@@ -376,11 +425,16 @@ func buildInsertMany(q *query.InsertMany, pt *ParamTracker, schema string, autoU
 		colParts = append(colParts, sqlutil.QuoteIdent(col))
 	}
 
-	hasUpdatedAt := slices.Contains(q.Fields, "updated_at")
+	hasUpdatedAt := slices.Contains(q.Fields, updatedAtColumn)
 
-	setUpdate := shouldSetUpdatedAt(q.SetUpdatedAt, autoUpdatedAt)
-	if setUpdate && !hasUpdatedAt {
-		colParts = append(colParts, sqlutil.QuoteIdent("updated_at"))
+	applyUpdatedAt, err := shouldApplyUpdatedAt(ctx, q.SetUpdatedAt, autoUpdatedAt, schema, q.Into, resolveColumns)
+	if err != nil {
+		return "", err
+	}
+	// An explicit updated_at in Fields always wins — the caller supplied the values.
+	setUpdate := applyUpdatedAt && !hasUpdatedAt
+	if setUpdate {
+		colParts = append(colParts, sqlutil.QuoteIdent(updatedAtColumn))
 	}
 
 	queryStr.WriteString(strings.Join(colParts, ", "))
@@ -389,7 +443,7 @@ func buildInsertMany(q *query.InsertMany, pt *ParamTracker, schema string, autoU
 	var rowParts []string
 	for idx, row := range q.Values {
 		if len(row) < len(q.Fields) {
-			return "", fmt.Errorf("row %d has fewer values (%d) than fields (%d)", idx, len(row), len(q.Fields))
+			return "", query.NewFieldError(query.ErrRowLengthMismatch, "row %d has fewer values (%d) than fields (%d)", idx, len(row), len(q.Fields))
 		}
 		var valParts []string
 		for i, col := range q.Fields {
@@ -424,9 +478,9 @@ func buildInsertMany(q *query.InsertMany, pt *ParamTracker, schema string, autoU
 	return queryStr.String(), nil
 }
 
-func buildUpsert(q *query.Upsert, pt *ParamTracker, schema string, autoUpdatedAt bool) (string, error) {
+func buildUpsert(ctx context.Context, q *query.Upsert, pt *ParamTracker, schema string, autoUpdatedAt bool, resolveColumns ColumnResolver) (string, error) {
 	if len(q.ConflictOn) == 0 {
-		return "", fmt.Errorf("upsert requires at least one field in ConflictOn")
+		return "", query.NewFieldError(query.ErrEmptyConflictOn, "upsert requires at least one field in ConflictOn")
 	}
 
 	var queryStr strings.Builder
@@ -454,10 +508,14 @@ func buildUpsert(q *query.Upsert, pt *ParamTracker, schema string, autoUpdatedAt
 		valParts = append(valParts, placeholder)
 	}
 
-	if shouldSetUpdatedAt(q.SetUpdatedAt, autoUpdatedAt) {
-		colParts = append(colParts, sqlutil.QuoteIdent("updated_at"))
+	applyUpdatedAt, err := shouldApplyUpdatedAt(ctx, q.SetUpdatedAt, autoUpdatedAt, schema, q.Into, resolveColumns)
+	if err != nil {
+		return "", err
+	}
+	if applyUpdatedAt {
+		colParts = append(colParts, sqlutil.QuoteIdent(updatedAtColumn))
 		placeholder := pt.Next(time.Now())
-		if t, ok := q.Types["updated_at"]; ok {
+		if t, ok := q.Types[updatedAtColumn]; ok {
 			placeholder += "::" + t
 		} else {
 			placeholder += "::timestamptz"
@@ -490,8 +548,8 @@ func buildUpsert(q *query.Upsert, pt *ParamTracker, schema string, autoUpdatedAt
 		updateParts = append(updateParts, fmt.Sprintf("%s = EXCLUDED.%s", sqlutil.QuoteIdent(k), sqlutil.QuoteIdent(k)))
 	}
 
-	if shouldSetUpdatedAt(q.SetUpdatedAt, autoUpdatedAt) {
-		updateParts = append(updateParts, fmt.Sprintf("%s = EXCLUDED.%s", sqlutil.QuoteIdent("updated_at"), sqlutil.QuoteIdent("updated_at")))
+	if applyUpdatedAt {
+		updateParts = append(updateParts, fmt.Sprintf("%s = EXCLUDED.%s", sqlutil.QuoteIdent(updatedAtColumn), sqlutil.QuoteIdent(updatedAtColumn)))
 	}
 
 	if len(updateParts) == 0 {
@@ -512,9 +570,9 @@ func buildUpsert(q *query.Upsert, pt *ParamTracker, schema string, autoUpdatedAt
 	return queryStr.String(), nil
 }
 
-func buildUpdate(q *query.Update, pt *ParamTracker, schema string, autoUpdatedAt bool) (string, error) {
+func buildUpdate(ctx context.Context, q *query.Update, pt *ParamTracker, schema string, autoUpdatedAt bool, resolveColumns ColumnResolver) (string, error) {
 	if len(q.Data) == 0 {
-		return "", fmt.Errorf("pgkit: update requires at least one field in Data")
+		return "", query.NewFieldError(query.ErrEmptyData, "update requires at least one field in Data")
 	}
 	var queryStr strings.Builder
 	queryStr.WriteString("UPDATE ")
@@ -537,9 +595,13 @@ func buildUpdate(q *query.Update, pt *ParamTracker, schema string, autoUpdatedAt
 		setParts = append(setParts, fmt.Sprintf("%s = %s", sqlutil.QuoteIdent(k), placeholder))
 	}
 
-	if shouldSetUpdatedAt(q.SetUpdatedAt, autoUpdatedAt) {
+	applyUpdatedAt, err := shouldApplyUpdatedAt(ctx, q.SetUpdatedAt, autoUpdatedAt, schema, q.Table, resolveColumns)
+	if err != nil {
+		return "", err
+	}
+	if applyUpdatedAt {
 		placeholder := pt.Next(time.Now())
-		if t, ok := q.Types["updated_at"]; ok {
+		if t, ok := q.Types[updatedAtColumn]; ok {
 			placeholder += "::" + t
 		} else {
 			placeholder += "::timestamptz"
@@ -562,16 +624,25 @@ func buildUpdate(q *query.Update, pt *ParamTracker, schema string, autoUpdatedAt
 	return queryStr.String(), nil
 }
 
-func buildDelete(q *query.Delete, pt *ParamTracker, schema string, softDeleteCol string) (string, error) {
+func buildDelete(ctx context.Context, q *query.Delete, pt *ParamTracker, schema string, softDeleteCol string, resolveColumns ColumnResolver) (string, error) {
 	var queryStr strings.Builder
 	if q.Soft {
 		if softDeleteCol == "" {
-			return "", fmt.Errorf("cannot perform soft delete: no soft delete column configured in Options")
+			return "", query.NewFieldError(query.ErrSoftDeleteNotConfigured, "cannot perform soft delete on %q: no soft delete column configured in Options", q.From)
+		}
+		exists, err := columnExists(ctx, resolveColumns, q.From, softDeleteCol)
+		if err != nil {
+			return "", err
+		}
+		if !exists {
+			return "", query.NewSchemaError(query.ErrColumnNotFound, schema, q.From, softDeleteCol, "Delete.Soft")
 		}
 		queryStr.WriteString("UPDATE ")
 		queryStr.WriteString(sqlutil.QuoteIdent(schema, q.From))
 		queryStr.WriteString(" SET ")
-		queryStr.WriteString(sqlutil.QuoteIdent(softDeleteCol));queryStr.WriteString(" = ");queryStr.WriteString(pt.Next(time.Now()))
+		queryStr.WriteString(sqlutil.QuoteIdent(softDeleteCol))
+		queryStr.WriteString(" = ")
+		queryStr.WriteString(pt.Next(time.Now()))
 	} else {
 		queryStr.WriteString("DELETE FROM ")
 		queryStr.WriteString(sqlutil.QuoteIdent(schema, q.From))
@@ -634,15 +705,15 @@ func buildAggregate(ctx context.Context, q *query.Aggregate, pt *ParamTracker, s
 			alias = v.From
 		}
 		if len(v.Omit) > 0 && len(v.Selection) > 0 {
-			return "", fmt.Errorf("pgkit: Selection and Omit cannot both be set on Join for table %q", v.From)
+			return "", query.NewSchemaError(query.ErrSelectionConflict, schema, v.From, "", "Join.Selection/Omit")
 		}
 		if len(v.Omit) > 0 {
 			if resolveColumns == nil {
-				return "", fmt.Errorf("pgkit: Join Omit requires a column resolver (use DB.Client for queries)")
+				return "", query.NewFieldError(query.ErrResolverRequired, "Omit on join table %q requires a column resolver (use DB.Client for queries)", v.From)
 			}
 			cols, err := resolveColumns(ctx, v.From)
 			if err != nil {
-				return "", fmt.Errorf("pgkit: failed to resolve columns for join table %q: %w", v.From, err)
+				return "", fmt.Errorf("%w: join table %q: %w", query.ErrColumnLookupFailed, v.From, err)
 			}
 			omitSet := make(map[string]bool, len(v.Omit))
 			for _, ex := range v.Omit {
@@ -655,7 +726,7 @@ func buildAggregate(ctx context.Context, q *query.Aggregate, pt *ParamTracker, s
 				}
 			}
 			if len(filtered) == 0 {
-				return "", fmt.Errorf("pgkit: Omit would remove all columns from join table %q", v.From)
+				return "", query.NewSchemaError(query.ErrAllColumnsOmitted, schema, v.From, "", "Join.Omit")
 			}
 			for _, col := range filtered {
 				selectParts = append(selectParts, fmt.Sprintf("%s AS %s", sqlutil.QuoteIdent(alias, col), sqlutil.QuoteIdent(alias+"__"+col)))
@@ -664,7 +735,7 @@ func buildAggregate(ctx context.Context, q *query.Aggregate, pt *ParamTracker, s
 			if resolveColumns != nil {
 				cols, err := resolveColumns(ctx, v.From)
 				if err != nil {
-					return "", fmt.Errorf("pgkit: failed to resolve columns for join table %q: %w", v.From, err)
+					return "", fmt.Errorf("%w: join table %q: %w", query.ErrColumnLookupFailed, v.From, err)
 				}
 				if len(cols) == 0 {
 					selectParts = append(selectParts, fmt.Sprintf("COUNT(%s)::float AS %s", sqlutil.QuoteIdent(alias, "id"), sqlutil.QuoteIdent(alias+"__count")))
@@ -693,7 +764,7 @@ func buildAggregate(ctx context.Context, q *query.Aggregate, pt *ParamTracker, s
 			alias = v.From
 		}
 		if len(v.On) == 0 {
-			return "", fmt.Errorf("pgkit: join on table %q requires at least one On condition", v.From)
+			return "", query.NewSchemaError(query.ErrJoinConditionMissing, schema, v.From, "", "Join.On")
 		}
 		joinType := "LEFT"
 		if v.Type != "" {
@@ -717,7 +788,11 @@ func buildAggregate(ctx context.Context, q *query.Aggregate, pt *ParamTracker, s
 	}
 
 	var whereParts []string
-	if shouldFilterSoftDelete(q.IncludeDeleted, softDeleteCol) {
+	applySoftDelete, err := shouldApplySoftDelete(ctx, q.IncludeDeleted, q.From, softDeleteCol, resolveColumns)
+	if err != nil {
+		return "", err
+	}
+	if applySoftDelete {
 		whereParts = append(whereParts, fmt.Sprintf("%s IS NULL", sqlutil.QuoteIdent(schema, q.From, softDeleteCol)))
 	}
 
