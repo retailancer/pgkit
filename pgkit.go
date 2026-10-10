@@ -2,6 +2,7 @@ package pgkit
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -64,9 +65,13 @@ type Options struct {
 	Schema string
 
 	// SoftDeleteColumn is the column name used for soft-delete support (e.g. "deleted_at").
-	// When set, Get and Aggregate queries automatically exclude rows where this column IS NULL
-	// is false (i.e. soft-deleted rows are excluded). Delete with Soft: true sets this column
-	// to the current timestamp instead of removing the row.
+	//
+	// When set, Get and Aggregate queries automatically exclude soft-deleted rows by
+	// appending "<table>.<column> IS NULL" to the WHERE clause but only for tables
+	// that actually have the column. Tables without it are queried normally, so a single
+	// SoftDeleteColumn setting works across a schema where only some tables are
+	// soft-deletable.
+	//
 	// Leave empty to disable soft-delete support globally.
 	SoftDeleteColumn string
 
@@ -78,13 +83,44 @@ type Options struct {
 
 	// AutoUpdatedAt automatically sets the "updated_at" column to NOW() on all write
 	// operations (Insert, InsertMany, Upsert, Update) when the column is present.
-	// Can be overridden per-query using SetUpdatedAt on each query type.
+	//
+	// Can be overridden per-query using SetUpdatedAt on each query type. Setting
+	// SetUpdatedAt explicitly to true on a table with no updated_at column returns
+	// ErrColumnNotFound.
 	AutoUpdatedAt bool
 
 	// Logger receives structured log messages for query execution and errors.
 	// Must implement the pgkit.Logger interface (Info and Error methods).
 	// Defaults to slog.Default() if nil.
 	Logger Logger
+
+	// SkipCount sets the default for Get.SkipCount. When false (the default), Many()
+	// runs a COUNT(*) query to populate Result.Total for pagination. When true, Many()
+	// skips that query and Total is reported as 0.
+	//
+	// Individual queries override this via Get.SkipCount.
+	SkipCount bool
+
+	// EstimateCount makes Many() obtain its total from PostgreSQL's planner statistics
+	// (pg_class.reltuples) instead of an exact COUNT(*). This removes a full extra scan
+	// of the result set, which is the dominant cost on large tables.
+	//
+	// The value is an estimate: it is approximate on a freshly-populated table and
+	// exact only after ANALYZE. Leave false for exact counts.
+	EstimateCount bool
+
+	// ColumnCacheTTL is how long a resolved column list stays cached before pgkit
+	// re-reads it from information_schema. Defaults to 5 minutes.
+	//
+	// Call DB.InvalidateColumnCache after migrations that add, drop, or rename columns
+	// to pick them up immediately instead of waiting out the TTL. A negative value
+	// disables caching entirely.
+	ColumnCacheTTL time.Duration
+
+	// ColumnCacheMaxEntries caps the number of cached tables. Defaults to 1000.
+	// Once the cap is reached, the oldest entry is evicted to make room. Only relevant
+	// when many distinct tables are queried (for example schema-per-tenant deployments).
+	ColumnCacheMaxEntries int
 }
 
 type DB struct {
@@ -92,10 +128,7 @@ type DB struct {
 	opts    Options
 	mu      sync.RWMutex
 	clients map[string]*Client
-	columns struct {
-		cache map[string][]string
-		mu    sync.RWMutex
-	}
+	columns *columnCache
 }
 
 type dbRunner interface {
@@ -105,29 +138,44 @@ type dbRunner interface {
 }
 
 // Bool is a convenience helper that returns a pointer to the given boolean value.
-// Useful for setting IncludeDeleted and SetUpdatedAt fields on query types.
+//
+//go:fix inline
 func Bool(v bool) *bool {
-	return &v
+	return new(v)
 }
 
 func (db *DB) columnResolver(ctx context.Context, table string) ([]string, error) {
-	db.columns.mu.RLock()
-	if cols, ok := db.columns.cache[table]; ok {
-		db.columns.mu.RUnlock()
+	key := db.opts.Schema + "." + table
+
+	if cols, ok := db.columns.get(key); ok {
 		return cols, nil
 	}
-	db.columns.mu.RUnlock()
 
-	cols, err := sqlutil.GetTableColumns(ctx, db.pool, db.opts.Schema, table)
+	cols, err, _ := db.columns.group.Do(key, func() (any, error) {
+		if c, ok := db.columns.get(key); ok {
+			return c, nil
+		}
+		resolved, err := sqlutil.GetTableColumns(ctx, db.pool, db.opts.Schema, table)
+		if err != nil {
+			return nil, fmt.Errorf("%w: table %q: %w", query.ErrColumnLookupFailed, table, err)
+		}
+		db.columns.put(key, resolved)
+		return resolved, nil
+	})
 	if err != nil {
 		return nil, err
 	}
+	resolved, _ := cols.([]string)
+	return resolved, nil
+}
 
-	db.columns.mu.Lock()
-	db.columns.cache[table] = cols
-	db.columns.mu.Unlock()
-
-	return cols, nil
+// InvalidateColumnCache clears all cached table column lists.
+//
+// Call this after running migrations that add, drop, or rename columns so the change
+// is visible immediately instead of after ColumnCacheTTL expires. Not needed for
+// ordinary DML.
+func (db *DB) InvalidateColumnCache() {
+	db.columns.invalidate()
 }
 
 func New(ctx context.Context, dsn string, opts Options) (*DB, error) {
@@ -139,6 +187,12 @@ func New(ctx context.Context, dsn string, opts Options) (*DB, error) {
 	}
 	if opts.Logger == nil {
 		opts.Logger = &defaultLogger{l: slog.Default()}
+	}
+	if opts.ColumnCacheTTL == 0 {
+		opts.ColumnCacheTTL = 5 * time.Minute
+	}
+	if opts.ColumnCacheMaxEntries <= 0 {
+		opts.ColumnCacheMaxEntries = 1000
 	}
 
 	config, err := pgxpool.ParseConfig(dsn)
@@ -178,12 +232,7 @@ func New(ctx context.Context, dsn string, opts Options) (*DB, error) {
 		pool:    pool,
 		opts:    opts,
 		clients: make(map[string]*Client),
-		columns: struct {
-			cache map[string][]string
-			mu    sync.RWMutex
-		}{
-			cache: make(map[string][]string),
-		},
+		columns: newColumnCache(opts.ColumnCacheTTL, opts.ColumnCacheMaxEntries),
 	}, nil
 }
 
@@ -307,7 +356,7 @@ func (db *DB) execGet(ctx context.Context, runner dbRunner, q *query.Get, many b
 	if many {
 		result.Data = data
 
-		if !q.SkipCount {
+		if !db.shouldSkipCount(q.SkipCount) {
 			total, err := db.count(ctx, runner, q)
 			if err != nil {
 				return nil, err
@@ -325,6 +374,70 @@ func (db *DB) execGet(ctx context.Context, runner dbRunner, q *query.Get, many b
 	}
 
 	return result, nil
+}
+
+func (db *DB) shouldSkipCount(queryVal *bool) bool {
+	if queryVal != nil {
+		return *queryVal
+	}
+	return db.opts.SkipCount
+}
+
+// each streams a Get query row by row, invoking fn for each row.
+//
+// Unlike execGet, the full result set is never held in memory. One row is decoded,
+// handed to fn, and its map reused for the next row. This makes memory usage
+// independent of the result size.
+//
+// One-to-many joins (Join.Many) are rejected. Aggregating children into their parent
+// requires seeing every child of a parent before the parent can be emitted, which
+// cannot be done without buffering. Use Many for those queries.
+func (db *DB) each(ctx context.Context, runner dbRunner, q *query.Get, fn func(row map[string]any) error) (int64, error) {
+	for _, inc := range q.Include {
+		if inc.Many {
+			alias := inc.Alias
+			if alias == "" {
+				alias = inc.From
+			}
+			return 0, query.NewFieldError(query.ErrUnsupportedQuery,
+				"Each does not support one-to-many joins (found Many on join %q); use Many instead", alias)
+		}
+	}
+
+	pt := &builder.ParamTracker{}
+	sqlStr, err := builder.Build(ctx, q, pt, db.opts.Schema, db.opts.SoftDeleteColumn, db.opts.AutoUpdatedAt, db.columnResolver)
+	if err != nil {
+		return 0, err
+	}
+
+	if q.Log && db.opts.Logger != nil {
+		db.opts.Logger.Info("pgkit: executing query", "sql", sqlutil.Interpolate(sqlStr, pt.Params))
+	}
+
+	pgRows, err := runner.Query(ctx, sqlStr, pt.Params...)
+	if err != nil {
+		return 0, MapError(err)
+	}
+	defer pgRows.Close()
+
+	scanner := rows.NewRowScanner(pgRows)
+	var rowMap map[string]any
+	var count int64
+
+	for scanner.Next() {
+		if err := scanner.Row(&rowMap); err != nil {
+			return count, MapError(err)
+		}
+		rows.NestRow(rowMap)
+
+		row := maps.Clone(rowMap)
+		if err := fn(row); err != nil {
+			return count, err
+		}
+		count++
+	}
+
+	return count, MapError(scanner.Err())
 }
 
 func (db *DB) autoGenerateID(data map[string]any) map[string]any {
@@ -490,6 +603,14 @@ func copyGetQuery(q *query.Get) *query.Get {
 }
 
 func (db *DB) count(ctx context.Context, runner dbRunner, q *query.Get) (int64, error) {
+	if db.opts.EstimateCount {
+		if total, ok, err := db.estimateCount(ctx, q); err != nil {
+			return 0, err
+		} else if ok {
+			return total, nil
+		}
+	}
+
 	countQ := copyGetQuery(q)
 	countQ.Limit = 0
 	countQ.Offset = 0
@@ -503,4 +624,18 @@ func (db *DB) count(ctx context.Context, runner dbRunner, q *query.Get) (int64, 
 	var total int64
 	err = runner.QueryRow(ctx, wrappedCountSQL, ptCount.Params...).Scan(&total)
 	return total, MapError(err)
+}
+
+func (db *DB) estimateCount(ctx context.Context, q *query.Get) (int64, bool, error) {
+	const sql = `SELECT COALESCE(reltuples, 0)::bigint FROM pg_class WHERE relname = $1 AND relnamespace = $2::regnamespace`
+
+	var total int64
+	err := db.pool.QueryRow(ctx, sql, q.From, db.opts.Schema).Scan(&total)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return 0, false, nil
+		}
+		return 0, false, MapError(err)
+	}
+	return total, true, nil
 }

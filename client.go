@@ -116,6 +116,34 @@ func (c *Client) Count(ctx context.Context, q *query.Get) (int64, error) {
 	return c.db.count(ctx, c.db.pool, q)
 }
 
+// Each streams the query result row by row, invoking fn for each row.
+//
+// Unlike Many, the result set is never held in memory, so memory usage stays constant
+// regardless of how many rows match. Use it for large exports, batch processing, or
+// piping rows somewhere else.
+//
+//	fn receives one row as a map. Use query.ScanRow to decode it into a struct:
+//
+//	n, err := client.Each(ctx, &query.Get{From: "events"}, func(row map[string]any) error {
+//	    var e Event
+//	    if err := query.ScanRow(row, &e); err != nil {
+//	        return err
+//	    }
+//	    return handle(e)
+//	})
+//
+// If fn returns an error, iteration stops and that error is returned along with the
+// number of rows processed so far.
+//
+// One-to-many joins (Join.Many) are not supported here because aggregating children
+// into their parent requires buffering. Use Many for those queries.
+func (c *Client) Each(ctx context.Context, q *query.Get, fn func(row map[string]any) error) (int64, error) {
+	if c.activeTx != nil {
+		return c.activeTx.Each(ctx, q, fn)
+	}
+	return c.db.each(ctx, c.db.pool, q, fn)
+}
+
 func (c *Client) Insert(ctx context.Context, q *query.Insert) (string, error) {
 	if c.activeTx != nil {
 		return c.activeTx.Insert(ctx, q)

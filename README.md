@@ -15,6 +15,8 @@
 - [Reading Data](#reading-data)
   - [One (fetch single record)](#one-fetch-single-record)
   - [Many (fetch list with pagination)](#many-fetch-list-with-pagination)
+  - [Each (stream rows without buffering)](#each-stream-rows-without-buffering)
+  - [Large result sets](#large-result-sets)
   - [Count (count matching records)](#count-count-matching-records)
   - [Exec (generic query runner)](#exec-generic-query-runner)
 - [Writing Data](#writing-data)
@@ -145,6 +147,14 @@ db, err := pgkit.New(ctx, dsn, pgkit.Options{
     SoftDeleteColumn: "deleted_at",    // enables soft-delete support globally
     AutoUpdatedAt:    true,            // auto-sets updated_at on writes
 
+    // Read performance
+    SkipCount:            false,          // default for Get.SkipCount (Many() total)
+    EstimateCount:        false,          // use planner stats instead of exact COUNT(*)
+
+    // Column introspection cache
+    ColumnCacheTTL:         5 * time.Minute, // default; negative disables caching
+    ColumnCacheMaxEntries:  1000,            // default cap on cached tables
+
     // Observability
     Logger: myLogger, // implements pgkit.Logger interface
 
@@ -161,6 +171,35 @@ type Logger interface {
     Error(msg string, args ...any)
 }
 ```
+
+### Optional columns: `SoftDeleteColumn` and `AutoUpdatedAt`
+
+You do **not** need every table in your schema to carry `deleted_at` or `updated_at`. pgkit checks each table before applying either convention:
+
+| Situation | Behaviour |
+| --- | --- |
+| `Get` / `Aggregate` on a table **without** the soft-delete column | Filter is skipped silently; the query runs normally |
+| `Delete{Soft: true}` on a table **without** the soft-delete column | Returns `pgkit.ErrColumnNotFound` — an explicit soft delete is never silently downgraded to a hard delete |
+| `Delete{Soft: true}` with no `SoftDeleteColumn` configured | Returns `pgkit.ErrSoftDeleteNotConfigured` |
+| Write query inheriting `AutoUpdatedAt` on a table **without** `updated_at` | Column is skipped silently |
+| Write query with `SetUpdatedAt: pgkit.Bool(true)` on a table **without** `updated_at` | Returns `pgkit.ErrColumnNotFound` |
+
+So a single `SoftDeleteColumn` setting works across a schema where only some tables are soft-deletable.
+
+### Column cache and migrations
+
+When pgkit needs a table's column list it reads `information_schema` and caches the result per `schema.table`. Entries expire after `ColumnCacheTTL` (default 5 minutes), and the cache is capped at `ColumnCacheMaxEntries` (default 1000) with oldest-first eviction.
+
+After a migration that adds, drops, or renames columns, invalidate the cache so the change is picked up immediately instead of after the TTL:
+
+```go
+if _, err := db.Exec(ctx, migrationSQL); err != nil {
+    return err
+}
+db.InvalidateColumnCache()
+```
+
+Not needed for ordinary DML.
 
 ---
 
@@ -193,7 +232,7 @@ err := client.One(ctx, &query.Get{
 
 ### Many (fetch list with pagination)
 
-Fetches all matching rows and returns the total record count (ignoring limit/offset) for pagination. Set `SkipCount: true` to bypass the total record count query for optimal performance when counting is not needed.
+Fetches all matching rows and returns the total record count (ignoring limit/offset) for pagination. Set `SkipCount: pgkit.Bool(true)` to bypass the total record count query for optimal performance when counting is not needed.
 
 ```go
 var users []User
@@ -202,11 +241,55 @@ total, err := client.Many(ctx, &query.Get{
     Order:     map[string]string{"created_at": "DESC"},
     Limit:     20,
     Offset:    0,
-    SkipCount: true, // Optional: bypasses the COUNT(*) query for optimal performance
+    SkipCount: pgkit.Bool(true), // Optional: bypasses the COUNT(*) query for optimal performance
 }, &users)
 
 fmt.Printf("page has %d users, total is %d\n", len(users), total)
 ```
+
+`SkipCount` is a `*bool` so it can inherit the global default:
+
+| Value | Behaviour |
+| --- | --- |
+| `nil` (unset) | Inherit `Options.SkipCount` (default `false`, meaning the count runs) |
+| `pgkit.Bool(true)` | Never run the count; `Total` is reported as `0` |
+| `pgkit.Bool(false)` | Always run the count, even if `Options.SkipCount` is `true` |
+
+### Each (stream rows without buffering)
+
+`Each` runs a `Get` and invokes a callback for each row as it arrives. Unlike `Many`, the full result set is never held in memory, so memory usage stays constant no matter how many rows match. Use it for large exports, batch processing, or piping rows elsewhere.
+
+```go
+n, err := client.Each(ctx, &query.Get{
+    From:  "events",
+    Where: &query.Filter{Gte: map[string]any{"created_at": lastRun}},
+}, func(row map[string]any) error {
+    var e Event
+    if err := query.ScanRow(row, &e); err != nil {
+        return err
+    }
+    return handle(e)
+})
+```
+
+If the callback returns an error, iteration stops and that error is returned along with the number of rows already processed.
+
+Joins are supported and nested relations arrive as nested maps. One-to-many joins (`Join.Many`) are **not** supported (aggregating children into their parent requires buffering) and return `pgkit.ErrUnsupportedQuery`. Use `Many` for those.
+
+### Large result sets
+
+Two knobs help when a query returns a lot of rows:
+
+- **`client.Each`** streams rows instead of materialising them.
+- **`Options.EstimateCount`** makes `Many()` read the total from PostgreSQL's planner statistics (`pg_class.reltuples`) instead of running an exact `COUNT(*)`. This removes a full extra scan of the result set, which is usually the dominant cost.
+
+  ```go
+  db, err := pgkit.New(ctx, dsn, pgkit.Options{
+      EstimateCount: true,
+  })
+  ```
+
+  The value is an estimate: it ignores `WHERE` clauses and joins, and is only exact after `ANALYZE`. If no estimate is available pgkit falls back to an exact count. Leave it off when you need an exact total.
 
 ### Count (count matching records)
 
@@ -432,7 +515,7 @@ By default, all conditions in a single `Filter` are joined with `AND`. Use `Op` 
     Op:    query.Or,
     ILike: map[string]string{"name": "%alice%", "email": "%alice%"},
 }
-// → name ILIKE $1 OR email ILIKE $2
+// -> name ILIKE $1 OR email ILIKE $2
 ```
 
 Constants: `query.And`, `query.Or`.
@@ -510,7 +593,7 @@ err := client.One(ctx, &query.Get{
             From:  "users",
             Alias: "customer",
             On:    map[string]string{"customer_id": "id"},
-            // Selection omitted → all columns from "users" are selected
+            // Selection omitted -> all columns from "users" are selected
         },
     },
 }, &order)
@@ -586,11 +669,11 @@ type Stats struct {
 result, err := client.Exec(ctx, &query.Aggregate{
     From:    "orders",
     Fields:  []string{"category"},          // plain SELECT columns
-    Avg:     []string{"price"},             // → COALESCE(AVG(price), 0)::float AS price__avg
-    Max:     []string{"price"},             // → COALESCE(MAX(price), 0)::float AS price__max
-    Min:     []string{"price"},             // → COALESCE(MIN(price), 0)::float AS price__min
-    Sum:     []string{"total"},             // → COALESCE(SUM(total), 0)::float AS total__sum
-    Count:   []string{"id"},                // → COALESCE(COUNT(id), 0)::float AS id__count
+    Avg:     []string{"price"},             // -> COALESCE(AVG(price), 0)::float AS price__avg
+    Max:     []string{"price"},             // -> COALESCE(MAX(price), 0)::float AS price__max
+    Min:     []string{"price"},             // -> COALESCE(MIN(price), 0)::float AS price__min
+    Sum:     []string{"total"},             // -> COALESCE(SUM(total), 0)::float AS total__sum
+    Count:   []string{"id"},                // -> COALESCE(COUNT(id), 0)::float AS id__count
     GroupBy: []string{"category"},
     Order:   map[string]string{"category": "ASC"},
     Where:   &query.Filter{Eq: map[string]any{"status": "completed"}},
@@ -729,7 +812,7 @@ All write query types (`Insert`, `InsertMany`, `Upsert`, `Update`) and `Filter` 
         "tags":     "text[]",
     },
 }
-// → INSERT INTO ... VALUES ($1::jsonb, $2::text[])
+// -> INSERT INTO ... VALUES ($1::jsonb, $2::text[])
 ```
 
 The same `Types` map works on `Filter` conditions:
@@ -740,7 +823,7 @@ The same `Types` map works on `Filter` conditions:
     Where: &query.Filter{Eq: map[string]any{"status": "active"}},
     Types: map[string]string{"status": "text"},
 }
-// → WHERE "status" = $1::text
+// -> WHERE "status" = $1::text
 ```
 
 ---
@@ -937,7 +1020,6 @@ db, err := pgkit.New(ctx, dsn, pgkit.Options{
 Plug in any generator by implementing the `identifier.Generator` interface:
 
 ```go
-// internal/identifier/id.go
 type Generator interface {
     Generate() string
 }
@@ -973,6 +1055,37 @@ All sentinel errors can be tested with `errors.Is`:
 | `pgkit.ErrTxClosed`            | Operation on a committed/rolled-back `Tx`    |
 | `pgkit.ErrTxAlreadyStarted`    | `StartTx` called when a tx is already active |
 | `pgkit.ErrConnectionFailed`    | Initial pool connection fails                |
+
+Query-building errors are also sentinel-based, so they can be checked the same way:
+
+| Error                              | When returned                                                        |
+| ---------------------------------- | -------------------------------------------------------------------- |
+| `pgkit.ErrColumnNotFound`          | Soft delete / explicit `SetUpdatedAt` on a table missing the column; PG code `42703` |
+| `pgkit.ErrTableNotFound`           | Target table missing; PG code `42P01`                                |
+| `pgkit.ErrSoftDeleteNotConfigured` | `Delete{Soft: true}` with no `SoftDeleteColumn` set                  |
+| `pgkit.ErrResolverRequired`        | `Omit`, or a join without `Selection`, used without a live DB handle |
+| `pgkit.ErrSelectionConflict`       | Both `Selection` and `Omit` set on the same `Get` or `Join`          |
+| `pgkit.ErrAllColumnsOmitted`       | `Omit` would remove every column                                     |
+| `pgkit.ErrJoinConditionMissing`    | A `Join` has an empty `On` map                                       |
+| `pgkit.ErrEmptyData`               | `Update` with no fields in `Data`                                    |
+| `pgkit.ErrEmptyConflictOn`         | `Upsert` with no `ConflictOn`                                        |
+| `pgkit.ErrEmptyValues`             | `InsertMany` with no rows                                            |
+| `pgkit.ErrRowLengthMismatch`       | An `InsertMany` row is shorter than `Fields`                         |
+| `pgkit.ErrIndexOutOfBounds`        | A scan index falls outside the result set                            |
+| `pgkit.ErrColumnLookupFailed`      | `information_schema` introspection failed                            |
+| `pgkit.ErrUnsupportedQuery`        | Unrecognised query type                                              |
+
+Schema-related failures carry the table and column involved, retrievable with `errors.As`:
+
+```go
+if errors.Is(err, pgkit.ErrColumnNotFound) {
+    var se *pgkit.SchemaError
+    if errors.As(err, &se) {
+        log.Printf("%s.%s has no column %q (while building %s)",
+            se.Schema, se.Table, se.Column, se.Field)
+    }
+}
+```
 
 `MapError` wraps `*pgconn.PgError` using `%w` chaining, so both the sentinel **and** the original database error are inspectable:
 
@@ -1029,12 +1142,12 @@ Fetches rows from a table with filtering, ordering, pagination, and joins.
 | `Limit` | `int` | Maximum number of rows to return. `0` means no limit. |
 | `Offset` | `int` | Number of rows to skip. `0` means no offset. |
 | `Include` | `[]Join` | JOIN definitions for related tables. |
-| `Types` | `map[string]string` | Type cast overrides for WHERE parameters (e.g. `{"status": "text"}` → `$1::text`). |
+| `Types` | `map[string]string` | Type cast overrides for WHERE parameters (e.g. `{"status": "text"}` -> `$1::text`). |
 | `IncludeDeleted` | `*bool` | Override the global soft-delete filter. `nil` = inherit default, `true` = include deleted, `false` = force exclude. |
 | `Log` | `bool` | If `true`, log the interpolated SQL to the configured Logger. |
 | `ForUpdate` | `bool` | If `true`, appends `FOR UPDATE` to lock selected rows within the transaction. |
 | `ShuffleOn` | `string` | Column name for daily-stable pseudo-random ordering via `md5(col \|\| 'YYYY-MM-DD-HH')`. Overrides `Order`. |
-| `SkipCount` | `bool` | If `true`, skip the `COUNT(*)` query in `Many()` for better performance. |
+| `SkipCount` | `*bool` | Controls the `COUNT(*)` query in `Many()`. `nil` inherits `Options.SkipCount` (default `false`); `pgkit.Bool(true)` skips the count and reports `Total` as 0. |
 
 **Example (full query):**
 

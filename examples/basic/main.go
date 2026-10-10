@@ -288,6 +288,25 @@ func main() {
 			partialOrder.Customer.ID, partialOrder.Customer.Name, partialOrder.Customer.Email, partialOrder.Customer.Status)
 	}
 
+	// stream rows without buffering them all in memory
+	fmt.Println("\n--- Streaming orders with Each ---")
+	var streamed int64
+	streamed, err = client.Each(ctx, &query.Get{
+		From:  "orders",
+		Order: map[string]string{"created_at": "ASC"},
+	}, func(row map[string]any) error {
+		var o Order
+		if err := query.ScanRow(row, &o); err != nil {
+			return err
+		}
+		fmt.Printf("  streamed order %s total=%.2f\n", o.ID, o.Total)
+		return nil
+	})
+	if err != nil {
+		log.Fatalf("Each failed: %v", err)
+	}
+	fmt.Printf("Streamed %d orders without buffering the full result set.\n", streamed)
+
 	// stateful transaction
 	fmt.Println("\n--- Running Stateful Transaction ---")
 	err = client.WithTx(ctx, func(tx *pgkit.Tx) error {

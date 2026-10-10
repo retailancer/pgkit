@@ -75,8 +75,11 @@ type Get struct {
 	ShuffleOn string
 
 	// SkipCount bypasses the COUNT(*) query executed by Many() for pagination.
-	// Set to true when you don't need the total record count for better performance.
-	SkipCount bool
+	//
+	//   - nil: inherit Options.SkipCount (false by default, meaning the count runs).
+	//   - true: never run the count; Result.Total is reported as 0.
+	//   - false: always run the count, even if Options.SkipCount is true.
+	SkipCount *bool
 }
 
 // JoinType represents the type of SQL JOIN.

@@ -55,6 +55,13 @@ func (tx *Tx) Count(ctx context.Context, q *query.Get) (int64, error) {
 	return tx.db.count(ctx, tx.pgxTx, q)
 }
 
+func (tx *Tx) Each(ctx context.Context, q *query.Get, fn func(row map[string]any) error) (int64, error) {
+	if tx.closed {
+		return 0, ErrTxClosed
+	}
+	return tx.db.each(ctx, tx.pgxTx, q, fn)
+}
+
 func (tx *Tx) Insert(ctx context.Context, q *query.Insert) (string, error) {
 	if tx.closed {
 		return "", ErrTxClosed

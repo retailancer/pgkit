@@ -93,7 +93,7 @@ func TestSkipCountIntegration(t *testing.T) {
 	var rowsWithSkip []Row
 	totalWithSkip, err := client.Many(ctx, &query.Get{
 		From:      "test_skip_count",
-		SkipCount: true,
+		SkipCount: Bool(true),
 	}, &rowsWithSkip)
 	if err != nil {
 		t.Fatalf("Many with SkipCount failed: %v", err)
@@ -109,7 +109,7 @@ func TestSkipCountIntegration(t *testing.T) {
 	var rowsWithCount []Row
 	totalWithCount, err := client.Many(ctx, &query.Get{
 		From:      "test_skip_count",
-		SkipCount: false,
+		SkipCount: Bool(false),
 	}, &rowsWithCount)
 	if err != nil {
 		t.Fatalf("Many with counting failed: %v", err)
