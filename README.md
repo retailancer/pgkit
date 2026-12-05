@@ -405,15 +405,33 @@ _, err := client.Upsert(ctx, &query.Upsert{
 ConflictOn: []string{"user_id", "organization_id"},
 ```
 
+**Distinguishing insert vs. update (`UpsertWithStatus`):**
+
+`Upsert` returns the record ID whether the row was newly inserted or updated on conflict (or `""` if skipped by a conditional `Where`). If you also need to know whether the record was created or updated, use `UpsertWithStatus`:
+
+```go
+status, err := client.UpsertWithStatus(ctx, &query.Upsert{
+    Into:       "users",
+    ConflictOn: []string{"email"},
+    Data: map[string]any{
+        "email": "alice@example.com",
+        "name":  "Alice",
+    },
+})
+// status.ID      -> the record ID (or "" if skipped by Where)
+// status.Created -> true if a new record was inserted, false if updated or skipped
+```
+
 ### Update
 
-Updates rows matching the filter. Returns `pgkit.ErrNotFound` if no rows were affected. Requires at least one field in `Data`.
+Updates rows matching the filter. Requires at least one field in `Data`. By default, an update matching zero rows succeeds with `nil` error; set `RequireMatch: true` to return `pgkit.ErrNotFound` when no rows match.
 
 ```go
 err := client.Update(ctx, &query.Update{
-    Table: "users",
-    Data:  map[string]any{"name": "Bob"},
-    Where: &query.Filter{Eq: map[string]any{"id": "abc123"}},
+    Table:        "users",
+    Data:         map[string]any{"name": "Bob"},
+    Where:        &query.Filter{Eq: map[string]any{"id": "abc123"}},
+    RequireMatch: true,
 })
 ```
 
@@ -861,7 +879,7 @@ err := client.WithTx(ctx, func(tx *pgkit.Tx) error {
 })
 ```
 
-`Tx` exposes the same methods as `Client`: `One`, `Many`, `Count`, `Insert`, `InsertMany`, `Upsert`, `Update`, `Delete`, `Exec`.
+`Tx` exposes the same methods as `Client`: `One`, `Many`, `Count`, `Insert`, `InsertMany`, `Upsert`, `UpsertWithStatus`, `Update`, `Delete`, `Exec`.
 
 ### Manual transaction control
 
@@ -1302,9 +1320,10 @@ Updates rows matching the filter.
 | `Where` | `*Filter` | WHERE clause filter. `nil` updates all rows (use with caution). |
 | `Types` | `map[string]string` | Type cast overrides. |
 | `SetUpdatedAt` | `*bool` | Override the global `AutoUpdatedAt` setting. |
+| `RequireMatch` | `bool` | Return `pgkit.ErrNotFound` if no rows match `Where`. Default `false`. |
 
 **Notes:**
-- Returns `pgkit.ErrNotFound` if no rows were affected.
+- By default (`RequireMatch: false`), updating zero rows succeeds without error. Set `RequireMatch: true` to return `pgkit.ErrNotFound` when no rows match.
 - Always include a `Where` filter unless you intend to update all rows.
 
 **Example:**

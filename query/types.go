@@ -286,6 +286,10 @@ type Update struct {
 
 	// SetUpdatedAt overrides the global AutoUpdatedAt setting for this update.
 	SetUpdatedAt *bool
+
+	// RequireMatch returns ErrNotFound when no rows match the WHERE clause.
+	// By default (false), an update matching zero rows succeeds with no error.
+	RequireMatch bool
 }
 
 // Delete removes rows from a table, either via hard delete or soft delete.

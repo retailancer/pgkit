@@ -166,6 +166,12 @@ func (c *Client) InsertMany(ctx context.Context, q *query.InsertMany) ([]string,
 	return res.LastInsertIDs(), nil
 }
 
+// UpsertStatus holds the outcome of an UpsertWithStatus call.
+type UpsertStatus struct {
+	ID      string
+	Created bool // true if a new record was inserted; false if an existing record was updated or skipped
+}
+
 func (c *Client) Upsert(ctx context.Context, q *query.Upsert) (string, error) {
 	if c.activeTx != nil {
 		return c.activeTx.Upsert(ctx, q)
@@ -175,6 +181,20 @@ func (c *Client) Upsert(ctx context.Context, q *query.Upsert) (string, error) {
 		return "", err
 	}
 	return res.LastInsertID(), nil
+}
+
+func (c *Client) UpsertWithStatus(ctx context.Context, q *query.Upsert) (UpsertStatus, error) {
+	if c.activeTx != nil {
+		return c.activeTx.UpsertWithStatus(ctx, q)
+	}
+	res, err := c.db.execWrite(ctx, c.db.pool, q)
+	if err != nil {
+		return UpsertStatus{}, err
+	}
+	return UpsertStatus{
+		ID:      res.LastInsertID(),
+		Created: res.Created,
+	}, nil
 }
 
 func (c *Client) Update(ctx context.Context, q *query.Update) error {

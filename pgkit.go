@@ -537,6 +537,21 @@ func (db *DB) execWrite(ctx context.Context, runner dbRunner, q query.Query) (*q
 			}
 		}
 		result.Data = map[string]any{"ids": manyIDs}
+	case *query.Upsert:
+		if len(data) > 0 {
+			if created, ok := data[0]["_pgkit_created"].(bool); ok {
+				result.Created = created
+			}
+			delete(data[0], "_pgkit_created")
+			result.Data = data[0]
+		}
+	case *query.Update:
+		if qType.RequireMatch && len(data) == 0 {
+			return nil, ErrNotFound
+		}
+		if len(data) > 0 {
+			result.Data = data[0]
+		}
 	default:
 		if len(data) > 0 {
 			result.Data = data[0]

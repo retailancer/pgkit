@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -329,6 +330,48 @@ func run() error {
 		return fmt.Errorf("Transaction failed: %w", err)
 	}
 	fmt.Println("Transaction committed successfully (Bob created).")
+
+	// upsert with status (created vs updated)
+	fmt.Println("\n--- UpsertWithStatus (insert then update) ---")
+	status1, err := client.UpsertWithStatus(ctx, &query.Upsert{
+		Into:       "users",
+		ConflictOn: []string{"email"},
+		Data: map[string]any{
+			"email": "charlie@example.com",
+			"name":  "Charlie",
+		},
+	})
+	if err != nil {
+		return fmt.Errorf("UpsertWithStatus (insert) failed: %w", err)
+	}
+	fmt.Printf("First UpsertWithStatus: ID=%s Created=%v (expected true)\n", status1.ID, status1.Created)
+
+	status2, err := client.UpsertWithStatus(ctx, &query.Upsert{
+		Into:       "users",
+		ConflictOn: []string{"email"},
+		Data: map[string]any{
+			"email": "charlie@example.com",
+			"name":  "Charlie Updated",
+		},
+	})
+	if err != nil {
+		return fmt.Errorf("UpsertWithStatus (update) failed: %w", err)
+	}
+	fmt.Printf("Second UpsertWithStatus: ID=%s Created=%v (expected false)\n", status2.ID, status2.Created)
+
+	// update with RequireMatch
+	fmt.Println("\n--- Update with RequireMatch ---")
+	err = client.Update(ctx, &query.Update{
+		Table:        "users",
+		Data:         map[string]any{"name": "Ghost"},
+		Where:        &query.Filter{Eq: map[string]any{"email": "nonexistent@example.com"}},
+		RequireMatch: true,
+	})
+	if errors.Is(err, pgkit.ErrNotFound) {
+		fmt.Println("Update with RequireMatch returned pgkit.ErrNotFound as expected.")
+	} else if err != nil {
+		return fmt.Errorf("Update with RequireMatch unexpected error: %w", err)
+	}
 
 	return nil
 }

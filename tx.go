@@ -95,6 +95,20 @@ func (tx *Tx) Upsert(ctx context.Context, q *query.Upsert) (string, error) {
 	return res.LastInsertID(), nil
 }
 
+func (tx *Tx) UpsertWithStatus(ctx context.Context, q *query.Upsert) (UpsertStatus, error) {
+	if tx.closed {
+		return UpsertStatus{}, ErrTxClosed
+	}
+	res, err := tx.db.execWrite(ctx, tx.pgxTx, q)
+	if err != nil {
+		return UpsertStatus{}, err
+	}
+	return UpsertStatus{
+		ID:      res.LastInsertID(),
+		Created: res.Created,
+	}, nil
+}
+
 func (tx *Tx) Update(ctx context.Context, q *query.Update) error {
 	if tx.closed {
 		return ErrTxClosed

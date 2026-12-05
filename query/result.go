@@ -8,8 +8,9 @@ import (
 
 // Result wraps query execution data and metadata.
 type Result struct {
-	Data  any
-	Total int64
+	Data    any
+	Total   int64
+	Created bool
 }
 
 // Scan unmarshals the query result data into dest.

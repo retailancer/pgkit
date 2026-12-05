@@ -123,7 +123,7 @@ func TestBuildUpsert(t *testing.T) {
 		t.Fatalf("failed to build UPSERT: %v", err)
 	}
 
-	expectedSQL := `INSERT INTO "public"."users" ("email", "id", "name") VALUES ($1, $2, $3) ON CONFLICT ("email") DO UPDATE SET "name" = EXCLUDED."name" RETURNING *`
+	expectedSQL := `INSERT INTO "public"."users" ("email", "id", "name") VALUES ($1, $2, $3) ON CONFLICT ("email") DO UPDATE SET "name" = EXCLUDED."name" RETURNING *, (xmax = 0) AS _pgkit_created`
 	if sqlStr != expectedSQL {
 		t.Errorf("unexpected SQL output:\ngot:  %s\nwant: %s", sqlStr, expectedSQL)
 	}
@@ -149,7 +149,7 @@ func TestBuildUpsertWithWhere(t *testing.T) {
 		t.Fatalf("failed to build UPSERT: %v", err)
 	}
 
-	expectedSQL := `INSERT INTO "public"."users" ("email", "id", "name") VALUES ($1, $2, $3) ON CONFLICT ("email") DO UPDATE SET "name" = EXCLUDED."name" WHERE "users"."status" != $4 RETURNING *`
+	expectedSQL := `INSERT INTO "public"."users" ("email", "id", "name") VALUES ($1, $2, $3) ON CONFLICT ("email") DO UPDATE SET "name" = EXCLUDED."name" WHERE "users"."status" != $4 RETURNING *, (xmax = 0) AS _pgkit_created`
 	if sqlStr != expectedSQL {
 		t.Errorf("unexpected SQL output:\ngot:  %s\nwant: %s", sqlStr, expectedSQL)
 	}
@@ -467,7 +467,7 @@ func TestBuildExpr(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to build upsert: %v", err)
 	}
-	expectedUpsert := `INSERT INTO "public"."users" ("attempts", "email") VALUES (attempts + 1, $1) ON CONFLICT ("email") DO UPDATE SET "attempts" = EXCLUDED."attempts" RETURNING *`
+	expectedUpsert := `INSERT INTO "public"."users" ("attempts", "email") VALUES (attempts + 1, $1) ON CONFLICT ("email") DO UPDATE SET "attempts" = EXCLUDED."attempts" RETURNING *, (xmax = 0) AS _pgkit_created`
 	if sqlStr != expectedUpsert {
 		t.Errorf("unexpected SQL for upsert: got %q, want %q", sqlStr, expectedUpsert)
 	}

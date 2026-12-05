@@ -565,7 +565,7 @@ func buildUpsert(ctx context.Context, q *query.Upsert, pt *ParamTracker, schema 
 		}
 	}
 
-	queryStr.WriteString(" RETURNING *")
+	queryStr.WriteString(" RETURNING *, (xmax = 0) AS _pgkit_created")
 
 	return queryStr.String(), nil
 }
