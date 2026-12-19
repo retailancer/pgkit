@@ -185,3 +185,22 @@ type errStubType struct{}
 func (errStubType) Error() string { return "stub scan error" }
 
 var _ pgx.Rows = (*stubRows)(nil)
+
+func TestAggregateRowsWithoutIDAndUnhashableChildID(t *testing.T) {
+	input := []map[string]any{
+		{"email": "no-id-1@example.com"},
+		{"email": "no-id-2@example.com"},
+		{"id": "p1", "items": map[string]any{"id": []byte("c1"), "name": "one"}},
+		{"id": "p1", "items": map[string]any{"id": []byte("c1"), "name": "dup"}},
+		{"id": "p1", "items": map[string]any{"id": []byte("c2"), "name": "two"}},
+	}
+
+	got := AggregateRows(input, []string{"items"})
+	if len(got) != 3 {
+		t.Fatalf("expected 3 rows (2 without id + 1 grouped parent), got %d: %+v", len(got), got)
+	}
+	items, ok := got[2]["items"].([]any)
+	if !ok || len(items) != 2 {
+		t.Fatalf("expected 2 deduplicated child items, got %#v", got[2]["items"])
+	}
+}

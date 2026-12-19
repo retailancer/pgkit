@@ -52,12 +52,13 @@ func AggregateRows(rows []map[string]any, manyAliases []string) []map[string]any
 	}
 
 	groupedMap := map[string]map[string]any{}
-	seenMap := make(map[string]map[string]map[any]bool)
-	var order []string
+	seenMap := make(map[string]map[string]map[string]bool)
+	var result []map[string]any
 
 	for _, row := range rows {
 		idVal, ok := row["id"]
 		if !ok {
+			result = append(result, row)
 			continue
 		}
 		id := fmt.Sprintf("%v", idVal)
@@ -65,15 +66,16 @@ func AggregateRows(rows []map[string]any, manyAliases []string) []map[string]any
 		mainEntry, exists := groupedMap[id]
 		if !exists {
 			mainEntry = make(map[string]any)
-			seenMap[id] = make(map[string]map[any]bool)
+			seenMap[id] = make(map[string]map[string]bool)
 			for k, v := range row {
 				if isMany := manyFields[k]; isMany {
 					mainEntry[k] = []any{}
-					seenMap[id][k] = make(map[any]bool)
+					seenMap[id][k] = make(map[string]bool)
 					if vMap, ok := v.(map[string]any); ok && len(vMap) > 0 {
 						if childIDVal, ok := vMap["id"]; ok && childIDVal != nil {
+							childKey := fmt.Sprintf("%v", childIDVal)
 							mainEntry[k] = append(mainEntry[k].([]any), vMap)
-							seenMap[id][k][childIDVal] = true
+							seenMap[id][k][childKey] = true
 						}
 					}
 				} else {
@@ -81,7 +83,7 @@ func AggregateRows(rows []map[string]any, manyAliases []string) []map[string]any
 				}
 			}
 			groupedMap[id] = mainEntry
-			order = append(order, id)
+			result = append(result, mainEntry)
 		} else {
 			for field := range manyFields {
 				val := row[field]
@@ -90,27 +92,23 @@ func AggregateRows(rows []map[string]any, manyAliases []string) []map[string]any
 					if !ok || childIDVal == nil {
 						continue
 					}
+					childKey := fmt.Sprintf("%v", childIDVal)
 
 					if seenMap[id][field] == nil {
-						seenMap[id][field] = make(map[any]bool)
+						seenMap[id][field] = make(map[string]bool)
 					}
 
-					if !seenMap[id][field][childIDVal] {
+					if !seenMap[id][field][childKey] {
 						list, ok := mainEntry[field].([]any)
 						if !ok {
 							list = []any{}
 						}
 						mainEntry[field] = append(list, vMap)
-						seenMap[id][field][childIDVal] = true
+						seenMap[id][field][childKey] = true
 					}
 				}
 			}
 		}
-	}
-
-	result := make([]map[string]any, 0, len(order))
-	for _, id := range order {
-		result = append(result, groupedMap[id])
 	}
 
 	return result

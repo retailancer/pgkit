@@ -851,3 +851,60 @@ func TestBuildInsertUpsertDeleteWithReturning(t *testing.T) {
 		t.Errorf("unexpected DELETE SQL:\ngot:  %s\nwant: %s", delSQL, wantDel)
 	}
 }
+
+func TestBuildUpsertDoNothingWhenOnlyConflictCols(t *testing.T) {
+	q := &query.Upsert{
+		Into:       "memberships",
+		ConflictOn: []string{"user_id", "org_id"},
+		Data: map[string]any{
+			"id":      "m1",
+			"user_id": "u1",
+			"org_id":  "o1",
+		},
+	}
+
+	pt := &ParamTracker{}
+	sqlStr, err := Build(context.Background(), q, pt, "public", "", false, nil)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	want := `INSERT INTO "public"."memberships" ("id", "org_id", "user_id") VALUES ($1, $2, $3) ON CONFLICT ("user_id", "org_id") DO NOTHING RETURNING *, (xmax = 0) AS _pgkit_created`
+	if sqlStr != want {
+		t.Errorf("unexpected SQL:\ngot:  %s\nwant: %s", sqlStr, want)
+	}
+}
+
+func TestBuildGetValidationErrors(t *testing.T) {
+	pt := &ParamTracker{}
+	_, err := Build(context.Background(), &query.Get{
+		From:  "users",
+		Order: map[string]string{"name": "ASC; DROP TABLE users"},
+	}, pt, "public", "", false, nil)
+	if err == nil {
+		t.Fatal("expected error for invalid order direction")
+	}
+
+	_, err = Build(context.Background(), &query.Get{
+		From: "users",
+		Include: []query.Join{
+			{
+				Type: query.JoinType("CROSS; --"),
+				From: "orders",
+				On:   map[string]string{"id": "user_id"},
+			},
+		},
+	}, pt, "public", "", false, nil)
+	if err == nil {
+		t.Fatal("expected error for invalid join type")
+	}
+}
+
+func TestSqlutilInterpolateTenPlusParams(t *testing.T) {
+	got := sqlutil.Interpolate("SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11", []any{
+		1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11,
+	})
+	want := "SELECT 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11"
+	if got != want {
+		t.Errorf("Interpolate got %q, want %q", got, want)
+	}
+}

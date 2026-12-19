@@ -20,6 +20,7 @@ type Listener struct {
 	ch         chan Notification
 	done       chan struct{}
 	closeOnce  sync.Once
+	wg         sync.WaitGroup
 	conn       *pgx.Conn
 	mu         sync.Mutex
 	ctx        context.Context
@@ -54,6 +55,7 @@ func NewListener(ctx context.Context, connConfig *pgx.ConnConfig, channel string
 		cancel:     cancel,
 	}
 
+	l.wg.Add(1)
 	go l.listenLoop()
 
 	return l, nil
@@ -68,12 +70,16 @@ func (l *Listener) Close() error {
 	l.closeOnce.Do(func() {
 		l.cancel()
 		close(l.done)
+		// Wait for listenLoop to exit so l.conn is never accessed concurrently.
+		l.wg.Wait()
+
 		l.mu.Lock()
 		if l.conn != nil {
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			defer cancel()
 			_, _ = l.conn.Exec(ctx, "UNLISTEN "+pgx.Identifier{l.channel}.Sanitize())
 			err = l.conn.Close(ctx)
+			l.conn = nil
 		}
 		l.mu.Unlock()
 	})
@@ -81,6 +87,7 @@ func (l *Listener) Close() error {
 }
 
 func (l *Listener) listenLoop() {
+	defer l.wg.Done()
 	defer close(l.ch)
 	for {
 		select {
@@ -92,7 +99,13 @@ func (l *Listener) listenLoop() {
 			l.mu.Unlock()
 
 			if conn == nil {
-				time.Sleep(1 * time.Second)
+				timer := time.NewTimer(1 * time.Second)
+				select {
+				case <-l.done:
+					timer.Stop()
+					return
+				case <-timer.C:
+				}
 				if err := l.reconnect(); err != nil {
 					continue
 				}

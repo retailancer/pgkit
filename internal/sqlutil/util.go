@@ -20,6 +20,7 @@ func QuoteIdent(parts ...string) string {
 			if sp == "*" {
 				quoted = append(quoted, "*")
 			} else {
+				sp = strings.ReplaceAll(sp, `"`, `""`)
 				quoted = append(quoted, `"`+sp+`"`)
 			}
 		}
@@ -54,10 +55,10 @@ func SortedKeys[V any](m map[string]V) []string {
 
 // Interpolate replaces placeholders ($1, $2, etc.) in a SQL query with string representations of parameters for logging.
 func Interpolate(query string, params []any) string {
-	for i, param := range params {
+	for i := len(params) - 1; i >= 0; i-- {
 		placeholder := fmt.Sprintf("$%d", i+1)
 		var paramStr string
-		switch v := param.(type) {
+		switch v := params[i].(type) {
 		case string:
 			escaped := strings.ReplaceAll(v, "'", "''")
 			paramStr = fmt.Sprintf("'%s'", escaped)

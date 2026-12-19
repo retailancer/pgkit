@@ -10,11 +10,18 @@ import (
 	"github.com/retailancer/pgkit/query"
 )
 
+func castSuffix(types map[string]string, col string) string {
+	if t, ok := types[col]; ok && t != "" {
+		return "::" + t
+	}
+	return ""
+}
+
 // BuildFilter builds the WHERE clause substring for a given query.Filter recursively.
 // It returns a deterministic SQL string and registers bound parameters to the ParamTracker.
-func BuildFilter(c *query.Filter, table string, pt *ParamTracker, types map[string]string) string {
+func BuildFilter(c *query.Filter, table string, pt *ParamTracker, types map[string]string) (string, error) {
 	if c == nil {
-		return ""
+		return "", nil
 	}
 
 	op := c.Op
@@ -31,11 +38,7 @@ func BuildFilter(c *query.Filter, table string, pt *ParamTracker, types map[stri
 			if v == nil {
 				parts = append(parts, fmt.Sprintf("%s IS NULL", sqlutil.QuoteColumn(table, k)))
 			} else {
-				castStr := ""
-				if t, ok := types[k]; ok {
-					castStr = "::" + t
-				}
-				parts = append(parts, fmt.Sprintf("%s = %s%s", sqlutil.QuoteColumn(table, k), pt.Next(v), castStr))
+				parts = append(parts, fmt.Sprintf("%s = %s%s", sqlutil.QuoteColumn(table, k), pt.Next(v), castSuffix(types, k)))
 			}
 		}
 	}
@@ -46,56 +49,32 @@ func BuildFilter(c *query.Filter, table string, pt *ParamTracker, types map[stri
 			if v == nil {
 				parts = append(parts, fmt.Sprintf("%s IS NOT NULL", sqlutil.QuoteColumn(table, k)))
 			} else {
-				castStr := ""
-				if t, ok := types[k]; ok {
-					castStr = "::" + t
-				}
-				parts = append(parts, fmt.Sprintf("%s != %s%s", sqlutil.QuoteColumn(table, k), pt.Next(v), castStr))
+				parts = append(parts, fmt.Sprintf("%s != %s%s", sqlutil.QuoteColumn(table, k), pt.Next(v), castSuffix(types, k)))
 			}
 		}
 	}
 
 	if c.Gt != nil {
 		for _, k := range sqlutil.SortedKeys(c.Gt) {
-			v := c.Gt[k]
-			castStr := ""
-			if t, ok := types[k]; ok {
-				castStr = "::" + t
-			}
-			parts = append(parts, fmt.Sprintf("%s > %s%s", sqlutil.QuoteColumn(table, k), pt.Next(v), castStr))
+			parts = append(parts, fmt.Sprintf("%s > %s%s", sqlutil.QuoteColumn(table, k), pt.Next(c.Gt[k]), castSuffix(types, k)))
 		}
 	}
 
 	if c.Gte != nil {
 		for _, k := range sqlutil.SortedKeys(c.Gte) {
-			v := c.Gte[k]
-			castStr := ""
-			if t, ok := types[k]; ok {
-				castStr = "::" + t
-			}
-			parts = append(parts, fmt.Sprintf("%s >= %s%s", sqlutil.QuoteColumn(table, k), pt.Next(v), castStr))
+			parts = append(parts, fmt.Sprintf("%s >= %s%s", sqlutil.QuoteColumn(table, k), pt.Next(c.Gte[k]), castSuffix(types, k)))
 		}
 	}
 
 	if c.Lt != nil {
 		for _, k := range sqlutil.SortedKeys(c.Lt) {
-			v := c.Lt[k]
-			castStr := ""
-			if t, ok := types[k]; ok {
-				castStr = "::" + t
-			}
-			parts = append(parts, fmt.Sprintf("%s < %s%s", sqlutil.QuoteColumn(table, k), pt.Next(v), castStr))
+			parts = append(parts, fmt.Sprintf("%s < %s%s", sqlutil.QuoteColumn(table, k), pt.Next(c.Lt[k]), castSuffix(types, k)))
 		}
 	}
 
 	if c.Lte != nil {
 		for _, k := range sqlutil.SortedKeys(c.Lte) {
-			v := c.Lte[k]
-			castStr := ""
-			if t, ok := types[k]; ok {
-				castStr = "::" + t
-			}
-			parts = append(parts, fmt.Sprintf("%s <= %s%s", sqlutil.QuoteColumn(table, k), pt.Next(v), castStr))
+			parts = append(parts, fmt.Sprintf("%s <= %s%s", sqlutil.QuoteColumn(table, k), pt.Next(c.Lte[k]), castSuffix(types, k)))
 		}
 	}
 
@@ -103,17 +82,14 @@ func BuildFilter(c *query.Filter, table string, pt *ParamTracker, types map[stri
 		for _, k := range sqlutil.SortedKeys(c.In) {
 			v := c.In[k]
 			if len(v) == 0 {
-				// postgreSQL doesn't allow empty IN (), so we force a false condition
+				// PostgreSQL doesn't allow empty IN (), so force a false condition.
 				parts = append(parts, "FALSE")
 				continue
 			}
-			var placeholders []string
-			castStr := ""
-			if t, ok := types[k]; ok {
-				castStr = "::" + t
-			}
-			for _, vv := range v {
-				placeholders = append(placeholders, pt.Next(vv)+castStr)
+			castStr := castSuffix(types, k)
+			placeholders := make([]string, len(v))
+			for i, vv := range v {
+				placeholders[i] = pt.Next(vv) + castStr
 			}
 			parts = append(parts, fmt.Sprintf("%s IN (%s)", sqlutil.QuoteColumn(table, k), strings.Join(placeholders, ", ")))
 		}
@@ -126,13 +102,10 @@ func BuildFilter(c *query.Filter, table string, pt *ParamTracker, types map[stri
 				parts = append(parts, "TRUE")
 				continue
 			}
-			var placeholders []string
-			castStr := ""
-			if t, ok := types[k]; ok {
-				castStr = "::" + t
-			}
-			for _, vv := range v {
-				placeholders = append(placeholders, pt.Next(vv)+castStr)
+			castStr := castSuffix(types, k)
+			placeholders := make([]string, len(v))
+			for i, vv := range v {
+				placeholders[i] = pt.Next(vv) + castStr
 			}
 			parts = append(parts, fmt.Sprintf("%s NOT IN (%s)", sqlutil.QuoteColumn(table, k), strings.Join(placeholders, ", ")))
 		}
@@ -140,27 +113,23 @@ func BuildFilter(c *query.Filter, table string, pt *ParamTracker, types map[stri
 
 	if c.Like != nil {
 		for _, k := range sqlutil.SortedKeys(c.Like) {
-			v := c.Like[k]
-			parts = append(parts, fmt.Sprintf("%s LIKE %s", sqlutil.QuoteColumn(table, k), pt.Next(v)))
+			parts = append(parts, fmt.Sprintf("%s LIKE %s%s", sqlutil.QuoteColumn(table, k), pt.Next(c.Like[k]), castSuffix(types, k)))
 		}
 	}
 
 	if c.ILike != nil {
 		for _, k := range sqlutil.SortedKeys(c.ILike) {
-			v := c.ILike[k]
-			parts = append(parts, fmt.Sprintf("%s ILIKE %s", sqlutil.QuoteColumn(table, k), pt.Next(v)))
+			parts = append(parts, fmt.Sprintf("%s ILIKE %s%s", sqlutil.QuoteColumn(table, k), pt.Next(c.ILike[k]), castSuffix(types, k)))
 		}
 	}
 
 	if c.Regexp != nil {
 		for _, k := range sqlutil.SortedKeys(c.Regexp) {
-			v := c.Regexp[k]
-			parts = append(parts, fmt.Sprintf("%s ~* %s", sqlutil.QuoteColumn(table, k), pt.Next(v)))
+			parts = append(parts, fmt.Sprintf("%s ~* %s%s", sqlutil.QuoteColumn(table, k), pt.Next(c.Regexp[k]), castSuffix(types, k)))
 		}
 	}
 
 	if len(c.IsNotNull) > 0 {
-		// sort fields to ensure deterministic generation
 		sortedFields := make([]string, len(c.IsNotNull))
 		copy(sortedFields, c.IsNotNull)
 		sort.Strings(sortedFields)
@@ -183,13 +152,10 @@ func BuildFilter(c *query.Filter, table string, pt *ParamTracker, types map[stri
 			v := c.Contains[k]
 			jsonBytes, err := json.Marshal(v)
 			if err != nil {
-				parts = append(parts, fmt.Sprintf("FALSE /* pgkit: failed to marshal contains value for %q: %v */", k, err))
-				continue
+				return "", fmt.Errorf("pgkit: failed to marshal contains value for %q: %w", k, err)
 			}
-			castStr := ""
-			if t, ok := types[k]; ok {
-				castStr = "::" + t
-			} else {
+			castStr := castSuffix(types, k)
+			if castStr == "" {
 				switch v.(type) {
 				case map[string]any, map[any]any:
 					castStr = "::jsonb"
@@ -201,7 +167,10 @@ func BuildFilter(c *query.Filter, table string, pt *ParamTracker, types map[stri
 
 	if len(c.Groups) > 0 {
 		for _, group := range c.Groups {
-			subQuery := BuildFilter(group.Filter, table, pt, types)
+			subQuery, err := BuildFilter(group.Filter, table, pt, types)
+			if err != nil {
+				return "", err
+			}
 			if subQuery != "" {
 				parts = append(parts, "("+subQuery+")")
 			}
@@ -209,8 +178,8 @@ func BuildFilter(c *query.Filter, table string, pt *ParamTracker, types map[stri
 	}
 
 	if len(parts) == 0 {
-		return ""
+		return "", nil
 	}
 
-	return strings.Join(parts, opStr)
+	return strings.Join(parts, opStr), nil
 }

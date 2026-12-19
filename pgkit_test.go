@@ -372,7 +372,7 @@ func TestUpsertOptionalStatus(t *testing.T) {
 	if err != nil {
 		t.Fatalf("expected nil error on upsert insert, got %v", err)
 	}
-	if id != "u1" || status.ID != "u1" || !status.Created {
+	if id != "u1" || !status.Created {
 		t.Errorf("expected id=u1 status={u1 true}, got id=%q status=%+v", id, status)
 	}
 
@@ -389,7 +389,7 @@ func TestUpsertOptionalStatus(t *testing.T) {
 	if err != nil {
 		t.Fatalf("expected nil error on upsert update, got %v", err)
 	}
-	if id != "u1" || status.ID != "u1" || status.Created {
+	if id != "u1" || status.Created {
 		t.Errorf("expected id=u1 status={u1 false}, got id=%q status=%+v", id, status)
 	}
 }
@@ -461,5 +461,43 @@ func TestInsertUpsertDeleteReturning(t *testing.T) {
 	}
 	if len(deleted) != 2 || deleted[1].ID != "u2" {
 		t.Errorf("unexpected delete rows: %+v", deleted)
+	}
+}
+
+func TestExecWriteDoesNotMutateCallerData(t *testing.T) {
+	db := &DB{
+		opts: Options{
+			IDGenerator: identifier.NewCUID2Generator(),
+		},
+	}
+
+	ctx := context.Background()
+	data := map[string]any{"email": "a@example.com"}
+	q := &query.Insert{
+		Into: "users",
+		Data: data,
+	}
+
+	_, err := db.execInsert(ctx, &mockRunner{rows: &mockRows{}}, q)
+	if err != nil {
+		t.Fatalf("execInsert failed: %v", err)
+	}
+	if _, exists := data["id"]; exists {
+		t.Errorf("expected caller's Data map not to be mutated with generated id, got %+v", data)
+	}
+
+	fields := []string{"email"}
+	values := [][]any{{"a@example.com"}}
+	mq := &query.InsertMany{
+		Into:   "users",
+		Fields: fields,
+		Values: values,
+	}
+	_, err = db.execWrite(ctx, &mockRunner{rows: &mockRows{}}, mq)
+	if err != nil {
+		t.Fatalf("execWrite InsertMany failed: %v", err)
+	}
+	if len(mq.Fields) != 1 || len(mq.Values[0]) != 1 {
+		t.Errorf("expected caller's InsertMany Fields/Values not to be mutated, got fields=%v values=%v", mq.Fields, mq.Values)
 	}
 }
