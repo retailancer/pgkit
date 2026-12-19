@@ -216,6 +216,10 @@ type Insert struct {
 	//   - true: always set updated_at to NOW() on this insert.
 	//   - false: never set updated_at on this insert.
 	SetUpdatedAt *bool
+
+	// Returning specifies columns to include in the RETURNING clause.
+	// When empty, all columns are returned (RETURNING *).
+	Returning []string
 }
 
 // InsertMany inserts multiple rows in a single round trip.
@@ -264,6 +268,10 @@ type Upsert struct {
 
 	// SetUpdatedAt overrides the global AutoUpdatedAt setting for this upsert.
 	SetUpdatedAt *bool
+
+	// Returning specifies columns to include in the RETURNING clause.
+	// When empty, all columns are returned (RETURNING *).
+	Returning []string
 }
 
 // Update modifies rows matching the filter.
@@ -290,6 +298,10 @@ type Update struct {
 	// RequireMatch returns ErrNotFound when no rows match the WHERE clause.
 	// By default (false), an update matching zero rows succeeds with no error.
 	RequireMatch bool
+
+	// Returning specifies columns to include in the RETURNING clause.
+	// When empty, all columns are returned (RETURNING *).
+	Returning []string
 }
 
 // Delete removes rows from a table, either via hard delete or soft delete.
@@ -314,6 +326,10 @@ type Delete struct {
 	//   - true: include soft-deleted rows (allows re-deleting already deleted rows).
 	//   - false: force-exclude soft-deleted rows.
 	IncludeDeleted *bool
+
+	// Returning specifies columns to include in the RETURNING clause.
+	// When empty, all columns are returned (RETURNING *).
+	Returning []string
 }
 
 func (*Get) isQuery()        {}

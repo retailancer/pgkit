@@ -331,33 +331,52 @@ func run() error {
 	}
 	fmt.Println("Transaction committed successfully (Bob created).")
 
-	// upsert with status (created vs updated)
-	fmt.Println("\n--- UpsertWithStatus (insert then update) ---")
-	status1, err := client.UpsertWithStatus(ctx, &query.Upsert{
+	// upsert with optional status (created vs updated)
+	fmt.Println("\n--- Upsert with pgkit.Status (insert then update) ---")
+	var status1 pgkit.WriteStatus
+	id1, err := client.Upsert(ctx, &query.Upsert{
 		Into:       "users",
 		ConflictOn: []string{"email"},
 		Data: map[string]any{
 			"email": "charlie@example.com",
 			"name":  "Charlie",
 		},
-	})
+	}, pgkit.Status(&status1))
 	if err != nil {
-		return fmt.Errorf("UpsertWithStatus (insert) failed: %w", err)
+		return fmt.Errorf("Upsert (insert) failed: %w", err)
 	}
-	fmt.Printf("First UpsertWithStatus: ID=%s Created=%v (expected true)\n", status1.ID, status1.Created)
+	fmt.Printf("First Upsert: ID=%s Status=%+v (expected Created=true)\n", id1, status1)
 
-	status2, err := client.UpsertWithStatus(ctx, &query.Upsert{
+	var status2 pgkit.WriteStatus
+	id2, err := client.Upsert(ctx, &query.Upsert{
 		Into:       "users",
 		ConflictOn: []string{"email"},
 		Data: map[string]any{
 			"email": "charlie@example.com",
 			"name":  "Charlie Updated",
 		},
-	})
+	}, pgkit.Status(&status2))
 	if err != nil {
-		return fmt.Errorf("UpsertWithStatus (update) failed: %w", err)
+		return fmt.Errorf("Upsert (update) failed: %w", err)
 	}
-	fmt.Printf("Second UpsertWithStatus: ID=%s Created=%v (expected false)\n", status2.ID, status2.Created)
+	fmt.Printf("Second Upsert: ID=%s Status=%+v (expected Created=false)\n", id2, status2)
+
+	// update with Returning and pgkit.Returning option
+	fmt.Println("\n--- Update with Returning ---")
+	var updatedUsers []struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
+	}
+	err = client.Update(ctx, &query.Update{
+		Table:     "users",
+		Data:      map[string]any{"name": "Charlie Final"},
+		Where:     &query.Filter{Eq: map[string]any{"email": "charlie@example.com"}},
+		Returning: []string{"id", "name"},
+	}, pgkit.Returning(&updatedUsers))
+	if err != nil {
+		return fmt.Errorf("Update with Returning failed: %w", err)
+	}
+	fmt.Printf("Updated users returned: %+v\n", updatedUsers)
 
 	// update with RequireMatch
 	fmt.Println("\n--- Update with RequireMatch ---")

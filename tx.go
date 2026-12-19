@@ -62,15 +62,13 @@ func (tx *Tx) Each(ctx context.Context, q *query.Get, fn func(row map[string]any
 	return tx.db.each(ctx, tx.pgxTx, q, fn)
 }
 
-func (tx *Tx) Insert(ctx context.Context, q *query.Insert) (string, error) {
+// Insert inserts a single row and returns the record ID.
+// Optional InsertOptions (such as Returning) may be passed to scan returned rows.
+func (tx *Tx) Insert(ctx context.Context, q *query.Insert, opts ...InsertOption) (string, error) {
 	if tx.closed {
 		return "", ErrTxClosed
 	}
-	res, err := tx.db.execWrite(ctx, tx.pgxTx, q)
-	if err != nil {
-		return "", err
-	}
-	return res.LastInsertID(), nil
+	return tx.db.execInsert(ctx, tx.pgxTx, q, opts...)
 }
 
 func (tx *Tx) InsertMany(ctx context.Context, q *query.InsertMany) ([]string, error) {
@@ -84,45 +82,31 @@ func (tx *Tx) InsertMany(ctx context.Context, q *query.InsertMany) ([]string, er
 	return res.LastInsertIDs(), nil
 }
 
-func (tx *Tx) Upsert(ctx context.Context, q *query.Upsert) (string, error) {
+// Upsert inserts or updates a row on conflict and returns the record ID.
+// Optional UpsertOptions (such as Status or Returning) may be passed.
+func (tx *Tx) Upsert(ctx context.Context, q *query.Upsert, opts ...UpsertOption) (string, error) {
 	if tx.closed {
 		return "", ErrTxClosed
 	}
-	res, err := tx.db.execWrite(ctx, tx.pgxTx, q)
-	if err != nil {
-		return "", err
-	}
-	return res.LastInsertID(), nil
+	return tx.db.execUpsert(ctx, tx.pgxTx, q, opts...)
 }
 
-func (tx *Tx) UpsertWithStatus(ctx context.Context, q *query.Upsert) (UpsertStatus, error) {
-	if tx.closed {
-		return UpsertStatus{}, ErrTxClosed
-	}
-	res, err := tx.db.execWrite(ctx, tx.pgxTx, q)
-	if err != nil {
-		return UpsertStatus{}, err
-	}
-	return UpsertStatus{
-		ID:      res.LastInsertID(),
-		Created: res.Created,
-	}, nil
-}
-
-func (tx *Tx) Update(ctx context.Context, q *query.Update) error {
+// Update modifies rows matching the filter.
+// Optional UpdateOptions (such as Returning) may be passed to scan returned rows.
+func (tx *Tx) Update(ctx context.Context, q *query.Update, opts ...UpdateOption) error {
 	if tx.closed {
 		return ErrTxClosed
 	}
-	_, err := tx.db.execWrite(ctx, tx.pgxTx, q)
-	return err
+	return tx.db.execUpdate(ctx, tx.pgxTx, q, opts...)
 }
 
-func (tx *Tx) Delete(ctx context.Context, q *query.Delete) error {
+// Delete removes rows matching the filter (hard or soft delete).
+// Optional DeleteOptions (such as Returning) may be passed to scan returned rows.
+func (tx *Tx) Delete(ctx context.Context, q *query.Delete, opts ...DeleteOption) error {
 	if tx.closed {
 		return ErrTxClosed
 	}
-	_, err := tx.db.execWrite(ctx, tx.pgxTx, q)
-	return err
+	return tx.db.execDelete(ctx, tx.pgxTx, q, opts...)
 }
 
 // Begin starts a nested transaction using a SAVEPOINT.

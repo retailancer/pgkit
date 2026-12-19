@@ -454,6 +454,113 @@ func (db *DB) autoGenerateID(data map[string]any) map[string]any {
 }
 
 func (db *DB) execWrite(ctx context.Context, runner dbRunner, q query.Query) (*query.Result, error) {
+	return db.execWriteAll(ctx, runner, q, false)
+}
+
+func firstRowID(data any) string {
+	switch v := data.(type) {
+	case map[string]any:
+		if id, ok := v["id"]; ok && id != nil {
+			return fmt.Sprintf("%v", id)
+		}
+	case []map[string]any:
+		if len(v) > 0 {
+			if id, ok := v[0]["id"]; ok && id != nil {
+				return fmt.Sprintf("%v", id)
+			}
+		}
+	}
+	return ""
+}
+
+func (db *DB) execInsert(ctx context.Context, runner dbRunner, q *query.Insert, opts ...InsertOption) (string, error) {
+	var cfg insertConfig
+	for _, opt := range opts {
+		if opt != nil {
+			opt.applyInsert(&cfg)
+		}
+	}
+	res, err := db.execWriteAll(ctx, runner, q, cfg.dest != nil)
+	if err != nil {
+		return "", err
+	}
+	id := firstRowID(res.Data)
+	if id == "" {
+		if rawID, ok := q.Data["id"]; ok && rawID != nil && cfg.dest == nil {
+			id = fmt.Sprintf("%v", rawID)
+		}
+	}
+	if cfg.dest != nil {
+		if err := res.Scan(cfg.dest); err != nil {
+			return "", err
+		}
+	}
+	return id, nil
+}
+
+func (db *DB) execUpdate(ctx context.Context, runner dbRunner, q *query.Update, opts ...UpdateOption) error {
+	var cfg updateConfig
+	for _, opt := range opts {
+		if opt != nil {
+			opt.applyUpdate(&cfg)
+		}
+	}
+	if cfg.dest == nil {
+		_, err := db.execWrite(ctx, runner, q)
+		return err
+	}
+	res, err := db.execWriteAll(ctx, runner, q, true)
+	if err != nil {
+		return err
+	}
+	return res.Scan(cfg.dest)
+}
+
+func (db *DB) execDelete(ctx context.Context, runner dbRunner, q *query.Delete, opts ...DeleteOption) error {
+	var cfg deleteConfig
+	for _, opt := range opts {
+		if opt != nil {
+			opt.applyDelete(&cfg)
+		}
+	}
+	if cfg.dest == nil {
+		_, err := db.execWrite(ctx, runner, q)
+		return err
+	}
+	res, err := db.execWriteAll(ctx, runner, q, true)
+	if err != nil {
+		return err
+	}
+	return res.Scan(cfg.dest)
+}
+
+func (db *DB) execUpsert(ctx context.Context, runner dbRunner, q *query.Upsert, opts ...UpsertOption) (string, error) {
+	var cfg upsertConfig
+	for _, opt := range opts {
+		if opt != nil {
+			opt.applyUpsert(&cfg)
+		}
+	}
+	res, err := db.execWriteAll(ctx, runner, q, cfg.dest != nil)
+	if err != nil {
+		return "", err
+	}
+	id := firstRowID(res.Data)
+	if cfg.status != nil {
+		*cfg.status = WriteStatus{
+			ID:      id,
+			Created: res.Created,
+		}
+	}
+	if cfg.dest != nil {
+		if err := res.Scan(cfg.dest); err != nil {
+			return "", err
+		}
+	}
+	return id, nil
+}
+
+func (db *DB) execWriteAll(ctx context.Context, runner dbRunner, q query.Query, returnAll bool) (*query.Result, error) {
 	var manyIDs []string
 	switch queryVal := q.(type) {
 	case *query.Insert:
@@ -522,7 +629,9 @@ func (db *DB) execWrite(ctx context.Context, runner dbRunner, q query.Query) (*q
 	result := &query.Result{}
 	switch qType := q.(type) {
 	case *query.Insert:
-		if len(data) > 0 {
+		if returnAll {
+			result.Data = data
+		} else if len(data) > 0 {
 			result.Data = data[0]
 		} else {
 			result.Data = map[string]any{"id": qType.Data["id"]}
@@ -543,13 +652,27 @@ func (db *DB) execWrite(ctx context.Context, runner dbRunner, q query.Query) (*q
 				result.Created = created
 			}
 			delete(data[0], "_pgkit_created")
-			result.Data = data[0]
+			if returnAll {
+				result.Data = data
+			} else {
+				result.Data = data[0]
+			}
+		} else if returnAll {
+			result.Data = data
 		}
 	case *query.Update:
 		if qType.RequireMatch && len(data) == 0 {
 			return nil, ErrNotFound
 		}
-		if len(data) > 0 {
+		if returnAll || len(qType.Returning) > 0 {
+			result.Data = data
+		} else if len(data) > 0 {
+			result.Data = data[0]
+		}
+	case *query.Delete:
+		if returnAll || len(qType.Returning) > 0 {
+			result.Data = data
+		} else if len(data) > 0 {
 			result.Data = data[0]
 		}
 	default:

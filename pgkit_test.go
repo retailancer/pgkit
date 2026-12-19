@@ -283,3 +283,183 @@ func TestUpsertWithStatus(t *testing.T) {
 		t.Errorf("expected Created=false and empty ID, got Created=%v ID=%q", res.Created, res.LastInsertID())
 	}
 }
+
+func TestUpdateReturningAndOptionalDest(t *testing.T) {
+	db := &DB{
+		opts: Options{
+			IDGenerator: identifier.NewIgnoreGenerator(),
+		},
+	}
+
+	ctx := context.Background()
+
+	type Attachment struct {
+		AttachmentID string `json:"attachment_id"`
+	}
+
+	// Multiple rows returned with Returning option.
+	multiRows := &mockRows{
+		fields: []pgconn.FieldDescription{{Name: "attachment_id"}},
+		data:   [][]any{{"att1"}, {"att2"}},
+	}
+	var updated []Attachment
+	err := db.execUpdate(ctx, &mockRunner{rows: multiRows}, &query.Update{
+		Table: "sm_pitch_attachment",
+		Data:  map[string]any{"message_id": "msg1"},
+		Where: &query.Filter{
+			Eq:     map[string]any{"pitch_id": "pitch1"},
+			IsNull: []string{"message_id"},
+		},
+		Returning: []string{"attachment_id"},
+	}, Returning(&updated), nil)
+	if err != nil {
+		t.Fatalf("expected nil error on update returning, got %v", err)
+	}
+	if len(updated) != 2 || updated[0].AttachmentID != "att1" || updated[1].AttachmentID != "att2" {
+		t.Errorf("expected [att1 att2], got %+v", updated)
+	}
+
+	// Returning option without q.Returning still scans all returned rows.
+	allRows := &mockRows{
+		fields: []pgconn.FieldDescription{{Name: "attachment_id"}},
+		data:   [][]any{{"att3"}, {"att4"}},
+	}
+	var allUpdated []Attachment
+	err = db.execUpdate(ctx, &mockRunner{rows: allRows}, &query.Update{
+		Table: "sm_pitch_attachment",
+		Data:  map[string]any{"message_id": "msg2"},
+	}, Returning(&allUpdated))
+	if err != nil {
+		t.Fatalf("expected nil error on update with dest and no Returning, got %v", err)
+	}
+	if len(allUpdated) != 2 || allUpdated[0].AttachmentID != "att3" || allUpdated[1].AttachmentID != "att4" {
+		t.Errorf("expected [att3 att4], got %+v", allUpdated)
+	}
+
+	// RequireMatch: true + 0 rows + Returning -> returns ErrNotFound.
+	var empty []Attachment
+	err = db.execUpdate(ctx, &mockRunner{rows: &mockRows{}}, &query.Update{
+		Table:        "sm_pitch_attachment",
+		Data:         map[string]any{"message_id": "msg3"},
+		Returning:    []string{"attachment_id"},
+		RequireMatch: true,
+	}, Returning(&empty))
+	if !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected ErrNotFound, got %v", err)
+	}
+}
+
+func TestUpsertOptionalStatus(t *testing.T) {
+	db := &DB{
+		opts: Options{
+			IDGenerator: identifier.NewIgnoreGenerator(),
+		},
+	}
+
+	ctx := context.Background()
+
+	// Inserted row with Status option (and nil option ignored).
+	createdRows := &mockRows{
+		fields: []pgconn.FieldDescription{{Name: "id"}, {Name: "email"}, {Name: "_pgkit_created"}},
+		data:   [][]any{{"u1", "a@example.com", true}},
+	}
+	var status WriteStatus
+	id, err := db.execUpsert(ctx, &mockRunner{rows: createdRows}, &query.Upsert{
+		Into:       "users",
+		ConflictOn: []string{"email"},
+		Data:       map[string]any{"email": "a@example.com", "name": "Alice"},
+	}, Status(&status), nil)
+	if err != nil {
+		t.Fatalf("expected nil error on upsert insert, got %v", err)
+	}
+	if id != "u1" || status.ID != "u1" || !status.Created {
+		t.Errorf("expected id=u1 status={u1 true}, got id=%q status=%+v", id, status)
+	}
+
+	// Updated row with Status option.
+	updatedRows := &mockRows{
+		fields: []pgconn.FieldDescription{{Name: "id"}, {Name: "email"}, {Name: "_pgkit_created"}},
+		data:   [][]any{{"u1", "a@example.com", false}},
+	}
+	id, err = db.execUpsert(ctx, &mockRunner{rows: updatedRows}, &query.Upsert{
+		Into:       "users",
+		ConflictOn: []string{"email"},
+		Data:       map[string]any{"email": "a@example.com", "name": "Alice2"},
+	}, Status(&status))
+	if err != nil {
+		t.Fatalf("expected nil error on upsert update, got %v", err)
+	}
+	if id != "u1" || status.ID != "u1" || status.Created {
+		t.Errorf("expected id=u1 status={u1 false}, got id=%q status=%+v", id, status)
+	}
+}
+
+func TestInsertUpsertDeleteReturning(t *testing.T) {
+	db := &DB{
+		opts: Options{
+			IDGenerator: identifier.NewIgnoreGenerator(),
+		},
+	}
+
+	ctx := context.Background()
+
+	type UserRow struct {
+		ID    string `json:"id"`
+		Email string `json:"email"`
+	}
+
+	// Insert with Returning
+	insRows := &mockRows{
+		fields: []pgconn.FieldDescription{{Name: "id"}, {Name: "email"}},
+		data:   [][]any{{"u1", "a@example.com"}},
+	}
+	var inserted []UserRow
+	id, err := db.execInsert(ctx, &mockRunner{rows: insRows}, &query.Insert{
+		Into:      "users",
+		Data:      map[string]any{"email": "a@example.com"},
+		Returning: []string{"id", "email"},
+	}, Returning(&inserted))
+	if err != nil {
+		t.Fatalf("execInsert failed: %v", err)
+	}
+	if id != "u1" || len(inserted) != 1 || inserted[0].Email != "a@example.com" {
+		t.Errorf("unexpected insert result: id=%q rows=%+v", id, inserted)
+	}
+
+	// Upsert with both Status and Returning
+	upsRows := &mockRows{
+		fields: []pgconn.FieldDescription{{Name: "id"}, {Name: "email"}, {Name: "_pgkit_created"}},
+		data:   [][]any{{"u1", "a@example.com", true}},
+	}
+	var upserted []UserRow
+	var status WriteStatus
+	id, err = db.execUpsert(ctx, &mockRunner{rows: upsRows}, &query.Upsert{
+		Into:       "users",
+		ConflictOn: []string{"email"},
+		Data:       map[string]any{"email": "a@example.com", "name": "Alice"},
+		Returning:  []string{"id", "email"},
+	}, Status(&status), Returning(&upserted))
+	if err != nil {
+		t.Fatalf("execUpsert failed: %v", err)
+	}
+	if id != "u1" || !status.Created || len(upserted) != 1 || upserted[0].ID != "u1" {
+		t.Errorf("unexpected upsert result: id=%q status=%+v rows=%+v", id, status, upserted)
+	}
+
+	// Delete with Returning
+	delRows := &mockRows{
+		fields: []pgconn.FieldDescription{{Name: "id"}, {Name: "email"}},
+		data:   [][]any{{"u1", "a@example.com"}, {"u2", "b@example.com"}},
+	}
+	var deleted []UserRow
+	err = db.execDelete(ctx, &mockRunner{rows: delRows}, &query.Delete{
+		From:      "users",
+		Returning: []string{"id", "email"},
+	}, Returning(&deleted))
+	if err != nil {
+		t.Fatalf("execDelete failed: %v", err)
+	}
+	if len(deleted) != 2 || deleted[1].ID != "u2" {
+		t.Errorf("unexpected delete rows: %+v", deleted)
+	}
+}

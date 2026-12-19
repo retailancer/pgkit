@@ -783,3 +783,71 @@ func TestTypedErrorsAreCheckable(t *testing.T) {
 		})
 	}
 }
+
+func TestBuildUpdateWithReturning(t *testing.T) {
+	q := &query.Update{
+		Table: "sm_pitch_attachment",
+		Data:  map[string]any{"message_id": "msg1"},
+		Where: &query.Filter{
+			Eq:     map[string]any{"pitch_id": "pitch1"},
+			IsNull: []string{"message_id"},
+		},
+		Returning: []string{"attachment_id", "message_id"},
+	}
+
+	pt := &ParamTracker{}
+	sqlStr, err := Build(context.Background(), q, pt, "public", "", false, nil)
+	if err != nil {
+		t.Fatalf("failed to build UPDATE with Returning: %v", err)
+	}
+
+	expectedSQL := `UPDATE "public"."sm_pitch_attachment" SET "message_id" = $1 WHERE "sm_pitch_attachment"."pitch_id" = $2 AND "sm_pitch_attachment"."message_id" IS NULL RETURNING "attachment_id", "message_id"`
+	if sqlStr != expectedSQL {
+		t.Errorf("unexpected SQL output:\ngot:  %s\nwant: %s", sqlStr, expectedSQL)
+	}
+}
+
+func TestBuildInsertUpsertDeleteWithReturning(t *testing.T) {
+	pt := &ParamTracker{}
+	insSQL, err := Build(context.Background(), &query.Insert{
+		Into:      "users",
+		Data:      map[string]any{"email": "a@example.com"},
+		Returning: []string{"id", "email"},
+	}, pt, "public", "", false, nil)
+	if err != nil {
+		t.Fatalf("failed to build INSERT with Returning: %v", err)
+	}
+	wantIns := `INSERT INTO "public"."users" ("email") VALUES ($1) RETURNING "id", "email"`
+	if insSQL != wantIns {
+		t.Errorf("unexpected INSERT SQL:\ngot:  %s\nwant: %s", insSQL, wantIns)
+	}
+
+	pt = &ParamTracker{}
+	upsSQL, err := Build(context.Background(), &query.Upsert{
+		Into:       "users",
+		ConflictOn: []string{"email"},
+		Data:       map[string]any{"email": "a@example.com", "name": "Alice"},
+		Returning:  []string{"id", "name"},
+	}, pt, "public", "", false, nil)
+	if err != nil {
+		t.Fatalf("failed to build UPSERT with Returning: %v", err)
+	}
+	wantUps := `INSERT INTO "public"."users" ("email", "name") VALUES ($1, $2) ON CONFLICT ("email") DO UPDATE SET "name" = EXCLUDED."name" RETURNING "id", "name", (xmax = 0) AS _pgkit_created`
+	if upsSQL != wantUps {
+		t.Errorf("unexpected UPSERT SQL:\ngot:  %s\nwant: %s", upsSQL, wantUps)
+	}
+
+	pt = &ParamTracker{}
+	delSQL, err := Build(context.Background(), &query.Delete{
+		From:      "users",
+		Where:     &query.Filter{Eq: map[string]any{"id": "u1"}},
+		Returning: []string{"id"},
+	}, pt, "public", "", false, nil)
+	if err != nil {
+		t.Fatalf("failed to build DELETE with Returning: %v", err)
+	}
+	wantDel := `DELETE FROM "public"."users" WHERE "users"."id" = $1 RETURNING "id"`
+	if delSQL != wantDel {
+		t.Errorf("unexpected DELETE SQL:\ngot:  %s\nwant: %s", delSQL, wantDel)
+	}
+}

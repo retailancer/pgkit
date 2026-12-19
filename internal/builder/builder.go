@@ -361,6 +361,20 @@ func buildGet(
 	return queryStr.String(), nil
 }
 
+func writeReturning(b *strings.Builder, cols []string, extra ...string) {
+	b.WriteString(" RETURNING ")
+	var parts []string
+	if len(cols) > 0 {
+		for _, col := range cols {
+			parts = append(parts, sqlutil.QuoteIdent(col))
+		}
+	} else {
+		parts = append(parts, "*")
+	}
+	parts = append(parts, extra...)
+	b.WriteString(strings.Join(parts, ", "))
+}
+
 func buildInsert(ctx context.Context, q *query.Insert, pt *ParamTracker, schema string, autoUpdatedAt bool, resolveColumns ColumnResolver) (string, error) {
 	var queryStr strings.Builder
 	queryStr.WriteString("INSERT INTO ")
@@ -405,7 +419,8 @@ func buildInsert(ctx context.Context, q *query.Insert, pt *ParamTracker, schema 
 	queryStr.WriteString(strings.Join(colParts, ", "))
 	queryStr.WriteString(") VALUES (")
 	queryStr.WriteString(strings.Join(valParts, ", "))
-	queryStr.WriteString(") RETURNING *")
+	queryStr.WriteString(")")
+	writeReturning(&queryStr, q.Returning)
 
 	return queryStr.String(), nil
 }
@@ -565,7 +580,7 @@ func buildUpsert(ctx context.Context, q *query.Upsert, pt *ParamTracker, schema 
 		}
 	}
 
-	queryStr.WriteString(" RETURNING *, (xmax = 0) AS _pgkit_created")
+	writeReturning(&queryStr, q.Returning, "(xmax = 0) AS _pgkit_created")
 
 	return queryStr.String(), nil
 }
@@ -619,7 +634,7 @@ func buildUpdate(ctx context.Context, q *query.Update, pt *ParamTracker, schema 
 		}
 	}
 
-	queryStr.WriteString(" RETURNING *")
+	writeReturning(&queryStr, q.Returning)
 
 	return queryStr.String(), nil
 }
@@ -665,7 +680,7 @@ func buildDelete(ctx context.Context, q *query.Delete, pt *ParamTracker, schema 
 		queryStr.WriteString(strings.Join(whereParts, " AND "))
 	}
 
-	queryStr.WriteString(" RETURNING *")
+	writeReturning(&queryStr, q.Returning)
 
 	return queryStr.String(), nil
 }
