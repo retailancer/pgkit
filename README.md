@@ -405,20 +405,21 @@ _, err := client.Upsert(ctx, &query.Upsert{
 ConflictOn: []string{"user_id", "organization_id"},
 ```
 
-**Distinguishing insert vs. update (`UpsertWithStatus`):**
+**Distinguishing insert vs. update (`pgkit.Status` option):**
 
-`Upsert` returns the record ID whether the row was newly inserted or updated on conflict (or `""` if skipped by a conditional `Where`). If you also need to know whether the record was created or updated, use `UpsertWithStatus`:
+`Upsert` returns the record ID whether the row was newly inserted or updated on conflict (or `""` if skipped by a conditional `Where`). If you also need to know whether the record was created or updated, pass `pgkit.Status(&status)` (you can also combine it with `pgkit.Returning(&rows)`):
 
 ```go
-status, err := client.UpsertWithStatus(ctx, &query.Upsert{
+var status pgkit.WriteStatus
+id, err := client.Upsert(ctx, &query.Upsert{
     Into:       "users",
     ConflictOn: []string{"email"},
     Data: map[string]any{
         "email": "alice@example.com",
         "name":  "Alice",
     },
-})
-// status.ID      -> the record ID (or "" if skipped by Where)
+}, pgkit.Status(&status))
+// id / status.ID -> the record ID (or "" if skipped by Where)
 // status.Created -> true if a new record was inserted, false if updated or skipped
 ```
 
@@ -433,6 +434,23 @@ err := client.Update(ctx, &query.Update{
     Where:        &query.Filter{Eq: map[string]any{"id": "abc123"}},
     RequireMatch: true,
 })
+```
+
+**Returning affected rows (`pgkit.Returning` option):**
+
+`pgkit.Returning(&rows)` is a shared, type-safe option supported across `Insert`, `Upsert`, `Update`, and `Delete`. Set `Returning` on the query struct to restrict columns, or omit it to return all columns (`RETURNING *`):
+
+```go
+var updated []struct {
+    ID   string `json:"id"`
+    Name string `json:"name"`
+}
+err := client.Update(ctx, &query.Update{
+    Table:     "users",
+    Data:      map[string]any{"status": "active"},
+    Where:     &query.Filter{IsNull: []string{"status"}},
+    Returning: []string{"id", "name"},
+}, pgkit.Returning(&updated))
 ```
 
 ### Delete
@@ -879,7 +897,7 @@ err := client.WithTx(ctx, func(tx *pgkit.Tx) error {
 })
 ```
 
-`Tx` exposes the same methods as `Client`: `One`, `Many`, `Count`, `Insert`, `InsertMany`, `Upsert`, `UpsertWithStatus`, `Update`, `Delete`, `Exec`.
+`Tx` exposes the same methods as `Client`: `One`, `Many`, `Count`, `Insert`, `InsertMany`, `Upsert`, `Update`, `Delete`, `Exec`.
 
 ### Manual transaction control
 
@@ -1321,6 +1339,7 @@ Updates rows matching the filter.
 | `Types` | `map[string]string` | Type cast overrides. |
 | `SetUpdatedAt` | `*bool` | Override the global `AutoUpdatedAt` setting. |
 | `RequireMatch` | `bool` | Return `pgkit.ErrNotFound` if no rows match `Where`. Default `false`. |
+| `Returning` | `[]string` | Columns to include in `RETURNING`. When empty, defaults to `RETURNING *`. |
 
 **Notes:**
 - By default (`RequireMatch: false`), updating zero rows succeeds without error. Set `RequireMatch: true` to return `pgkit.ErrNotFound` when no rows match.

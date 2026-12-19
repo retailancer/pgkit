@@ -144,15 +144,13 @@ func (c *Client) Each(ctx context.Context, q *query.Get, fn func(row map[string]
 	return c.db.each(ctx, c.db.pool, q, fn)
 }
 
-func (c *Client) Insert(ctx context.Context, q *query.Insert) (string, error) {
+// Insert inserts a single row and returns the record ID.
+// Optional InsertOptions (such as Returning) may be passed to scan returned rows.
+func (c *Client) Insert(ctx context.Context, q *query.Insert, opts ...InsertOption) (string, error) {
 	if c.activeTx != nil {
-		return c.activeTx.Insert(ctx, q)
+		return c.activeTx.Insert(ctx, q, opts...)
 	}
-	res, err := c.db.execWrite(ctx, c.db.pool, q)
-	if err != nil {
-		return "", err
-	}
-	return res.LastInsertID(), nil
+	return c.db.execInsert(ctx, c.db.pool, q, opts...)
 }
 
 func (c *Client) InsertMany(ctx context.Context, q *query.InsertMany) ([]string, error) {
@@ -166,51 +164,31 @@ func (c *Client) InsertMany(ctx context.Context, q *query.InsertMany) ([]string,
 	return res.LastInsertIDs(), nil
 }
 
-// UpsertStatus holds the outcome of an UpsertWithStatus call.
-type UpsertStatus struct {
-	ID      string
-	Created bool // true if a new record was inserted; false if an existing record was updated or skipped
+// Upsert inserts or updates a row on conflict and returns the record ID.
+// Optional UpsertOptions (such as Status or Returning) may be passed.
+func (c *Client) Upsert(ctx context.Context, q *query.Upsert, opts ...UpsertOption) (string, error) {
+	if c.activeTx != nil {
+		return c.activeTx.Upsert(ctx, q, opts...)
+	}
+	return c.db.execUpsert(ctx, c.db.pool, q, opts...)
 }
 
-func (c *Client) Upsert(ctx context.Context, q *query.Upsert) (string, error) {
+// Update modifies rows matching the filter.
+// Optional UpdateOptions (such as Returning) may be passed to scan returned rows.
+func (c *Client) Update(ctx context.Context, q *query.Update, opts ...UpdateOption) error {
 	if c.activeTx != nil {
-		return c.activeTx.Upsert(ctx, q)
+		return c.activeTx.Update(ctx, q, opts...)
 	}
-	res, err := c.db.execWrite(ctx, c.db.pool, q)
-	if err != nil {
-		return "", err
-	}
-	return res.LastInsertID(), nil
+	return c.db.execUpdate(ctx, c.db.pool, q, opts...)
 }
 
-func (c *Client) UpsertWithStatus(ctx context.Context, q *query.Upsert) (UpsertStatus, error) {
+// Delete removes rows matching the filter (hard or soft delete).
+// Optional DeleteOptions (such as Returning) may be passed to scan returned rows.
+func (c *Client) Delete(ctx context.Context, q *query.Delete, opts ...DeleteOption) error {
 	if c.activeTx != nil {
-		return c.activeTx.UpsertWithStatus(ctx, q)
+		return c.activeTx.Delete(ctx, q, opts...)
 	}
-	res, err := c.db.execWrite(ctx, c.db.pool, q)
-	if err != nil {
-		return UpsertStatus{}, err
-	}
-	return UpsertStatus{
-		ID:      res.LastInsertID(),
-		Created: res.Created,
-	}, nil
-}
-
-func (c *Client) Update(ctx context.Context, q *query.Update) error {
-	if c.activeTx != nil {
-		return c.activeTx.Update(ctx, q)
-	}
-	_, err := c.db.execWrite(ctx, c.db.pool, q)
-	return err
-}
-
-func (c *Client) Delete(ctx context.Context, q *query.Delete) error {
-	if c.activeTx != nil {
-		return c.activeTx.Delete(ctx, q)
-	}
-	_, err := c.db.execWrite(ctx, c.db.pool, q)
-	return err
+	return c.db.execDelete(ctx, c.db.pool, q, opts...)
 }
 
 func (c *Client) Exec(ctx context.Context, q query.Query) (*query.Result, error) {
