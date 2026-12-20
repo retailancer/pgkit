@@ -112,6 +112,36 @@ func shouldApplySoftDelete(ctx context.Context, includeDeleted *bool, table, sof
 	return columnExists(ctx, resolveColumns, table, softDeleteCol)
 }
 
+func joinAlias(j query.Join) string {
+	if j.Alias != "" {
+		return j.Alias
+	}
+	return j.From
+}
+
+func validateJoinType(jt query.JoinType) (string, error) {
+	if jt == "" {
+		return string(query.LeftJoin), nil
+	}
+	upper := strings.ToUpper(strings.TrimSpace(string(jt)))
+	switch query.JoinType(upper) {
+	case query.LeftJoin, query.InnerJoin, query.RightJoin, query.FullJoin:
+		return upper, nil
+	default:
+		return "", fmt.Errorf("pgkit: invalid join type %q", jt)
+	}
+}
+
+func validateOrderDir(dir string) (string, error) {
+	upper := strings.ToUpper(strings.TrimSpace(dir))
+	switch upper {
+	case "ASC", "DESC", "ASC NULLS FIRST", "ASC NULLS LAST", "DESC NULLS FIRST", "DESC NULLS LAST":
+		return upper, nil
+	default:
+		return "", fmt.Errorf("pgkit: invalid order direction %q", dir)
+	}
+}
+
 func buildGet(
 	ctx context.Context,
 	q *query.Get,
@@ -126,13 +156,9 @@ func buildGet(
 
 	if len(q.DistinctOn) > 0 {
 		queryStr.WriteString("DISTINCT ON (")
-		var parts []string
-		for _, v := range q.DistinctOn {
-			if strings.Contains(v, ".") {
-				parts = append(parts, sqlutil.QuoteIdent(strings.Split(v, ".")[0], strings.Split(v, ".")[1]))
-			} else {
-				parts = append(parts, sqlutil.QuoteIdent(q.From, v))
-			}
+		parts := make([]string, len(q.DistinctOn))
+		for i, v := range q.DistinctOn {
+			parts[i] = sqlutil.QuoteColumn(q.From, v)
 		}
 		queryStr.WriteString(strings.Join(parts, ", "))
 		queryStr.WriteString(") ")
@@ -231,16 +257,13 @@ func buildGet(
 	queryStr.WriteString(sqlutil.QuoteIdent(schema, q.From))
 
 	for _, v := range q.Include {
-		alias := v.Alias
-		if alias == "" {
-			alias = v.From
-		}
+		alias := joinAlias(v)
 		if len(v.On) == 0 {
 			return "", query.NewSchemaError(query.ErrJoinConditionMissing, schema, v.From, "", "Join.On")
 		}
-		joinType := v.Type
-		if joinType == "" {
-			joinType = query.LeftJoin
+		joinType, err := validateJoinType(v.Type)
+		if err != nil {
+			return "", err
 		}
 		fmt.Fprintf(&queryStr, " %s JOIN %s AS %s ON ", joinType, sqlutil.QuoteIdent(schema, v.From), sqlutil.QuoteIdent(alias))
 
@@ -248,13 +271,7 @@ func buildGet(
 		condKeys := sqlutil.SortedKeys(v.On)
 		for _, t := range condKeys {
 			c := v.On[t]
-			fromTable := q.From
-			colName := t
-			if strings.Contains(t, ".") {
-				fromTable = strings.Split(t, ".")[0]
-				colName = strings.Split(t, ".")[1]
-			}
-			condParts = append(condParts, fmt.Sprintf("%s = %s", sqlutil.QuoteIdent(fromTable, colName), sqlutil.QuoteIdent(alias, c)))
+			condParts = append(condParts, fmt.Sprintf("%s = %s", sqlutil.QuoteColumn(q.From, t), sqlutil.QuoteIdent(alias, c)))
 		}
 		queryStr.WriteString(strings.Join(condParts, " AND "))
 	}
@@ -270,7 +287,10 @@ func buildGet(
 	}
 
 	if q.Where != nil {
-		cStr := BuildFilter(q.Where, q.From, pt, q.Types)
+		cStr, err := BuildFilter(q.Where, q.From, pt, q.Types)
+		if err != nil {
+			return "", err
+		}
 		if cStr != "" {
 			whereParts = append(whereParts, "("+cStr+")")
 		}
@@ -278,11 +298,11 @@ func buildGet(
 
 	for _, v := range q.Include {
 		if v.Where != nil {
-			alias := v.Alias
-			if alias == "" {
-				alias = v.From
+			alias := joinAlias(v)
+			cStr, err := BuildFilter(v.Where, alias, pt, v.Types)
+			if err != nil {
+				return "", err
 			}
-			cStr := BuildFilter(v.Where, alias, pt, v.Types)
 			if cStr != "" {
 				whereParts = append(whereParts, "("+cStr+")")
 			}
@@ -324,20 +344,23 @@ func buildGet(
 		if len(q.Order) > 0 {
 			orderKeys := sqlutil.SortedKeys(q.Order)
 			for _, k := range orderKeys {
-				v := q.Order[k]
-				orderByParts = append(orderByParts, fmt.Sprintf("%s %s", sqlutil.QuoteIdent(q.From, k), v))
+				dir, err := validateOrderDir(q.Order[k])
+				if err != nil {
+					return "", err
+				}
+				orderByParts = append(orderByParts, fmt.Sprintf("%s %s", sqlutil.QuoteIdent(q.From, k), dir))
 			}
 		}
 		for _, v := range q.Include {
 			if len(v.Order) > 0 {
-				alias := v.Alias
-				if alias == "" {
-					alias = v.From
-				}
+				alias := joinAlias(v)
 				orderKeys := sqlutil.SortedKeys(v.Order)
 				for _, k := range orderKeys {
-					vv := v.Order[k]
-					orderByParts = append(orderByParts, fmt.Sprintf("%s %s", sqlutil.QuoteIdent(alias, k), vv))
+					dir, err := validateOrderDir(v.Order[k])
+					if err != nil {
+						return "", err
+					}
+					orderByParts = append(orderByParts, fmt.Sprintf("%s %s", sqlutil.QuoteIdent(alias, k), dir))
 				}
 			}
 		}
@@ -548,7 +571,7 @@ func buildUpsert(ctx context.Context, q *query.Upsert, pt *ParamTracker, schema 
 		conflictParts = append(conflictParts, sqlutil.QuoteIdent(col))
 	}
 	queryStr.WriteString(strings.Join(conflictParts, ", "))
-	queryStr.WriteString(") DO UPDATE SET ")
+	queryStr.WriteString(") ")
 
 	conflictMap := make(map[string]bool)
 	for _, col := range q.ConflictOn {
@@ -568,11 +591,15 @@ func buildUpsert(ctx context.Context, q *query.Upsert, pt *ParamTracker, schema 
 	}
 
 	if len(updateParts) == 0 {
-		queryStr.WriteString("NOTHING")
+		queryStr.WriteString("DO NOTHING")
 	} else {
+		queryStr.WriteString("DO UPDATE SET ")
 		queryStr.WriteString(strings.Join(updateParts, ", "))
 		if q.Where != nil {
-			cStr := BuildFilter(q.Where, q.Into, pt, q.Types)
+			cStr, err := BuildFilter(q.Where, q.Into, pt, q.Types)
+			if err != nil {
+				return "", err
+			}
 			if cStr != "" {
 				queryStr.WriteString(" WHERE ")
 				queryStr.WriteString(cStr)
@@ -627,7 +654,10 @@ func buildUpdate(ctx context.Context, q *query.Update, pt *ParamTracker, schema 
 	queryStr.WriteString(strings.Join(setParts, ", "))
 
 	if q.Where != nil {
-		cStr := BuildFilter(q.Where, q.Table, pt, q.Types)
+		cStr, err := BuildFilter(q.Where, q.Table, pt, q.Types)
+		if err != nil {
+			return "", err
+		}
 		if cStr != "" {
 			queryStr.WriteString(" WHERE ")
 			queryStr.WriteString(cStr)
@@ -669,7 +699,10 @@ func buildDelete(ctx context.Context, q *query.Delete, pt *ParamTracker, schema 
 	}
 
 	if q.Where != nil {
-		cStr := BuildFilter(q.Where, q.From, pt, nil)
+		cStr, err := BuildFilter(q.Where, q.From, pt, nil)
+		if err != nil {
+			return "", err
+		}
 		if cStr != "" {
 			whereParts = append(whereParts, cStr)
 		}
@@ -774,16 +807,13 @@ func buildAggregate(ctx context.Context, q *query.Aggregate, pt *ParamTracker, s
 	queryStr.WriteString(sqlutil.QuoteIdent(schema, q.From))
 
 	for _, v := range q.Include {
-		alias := v.Alias
-		if alias == "" {
-			alias = v.From
-		}
+		alias := joinAlias(v)
 		if len(v.On) == 0 {
 			return "", query.NewSchemaError(query.ErrJoinConditionMissing, schema, v.From, "", "Join.On")
 		}
-		joinType := "LEFT"
-		if v.Type != "" {
-			joinType = strings.ToUpper(string(v.Type))
+		joinType, err := validateJoinType(v.Type)
+		if err != nil {
+			return "", err
 		}
 		fmt.Fprintf(&queryStr, " %s JOIN %s AS %s ON ", joinType, sqlutil.QuoteIdent(schema, v.From), sqlutil.QuoteIdent(alias))
 
@@ -791,13 +821,7 @@ func buildAggregate(ctx context.Context, q *query.Aggregate, pt *ParamTracker, s
 		condKeys := sqlutil.SortedKeys(v.On)
 		for _, t := range condKeys {
 			c := v.On[t]
-			fromTable := q.From
-			colName := t
-			if strings.Contains(t, ".") {
-				fromTable = strings.Split(t, ".")[0]
-				colName = strings.Split(t, ".")[1]
-			}
-			condParts = append(condParts, fmt.Sprintf("%s = %s", sqlutil.QuoteIdent(fromTable, colName), sqlutil.QuoteIdent(alias, c)))
+			condParts = append(condParts, fmt.Sprintf("%s = %s", sqlutil.QuoteColumn(q.From, t), sqlutil.QuoteIdent(alias, c)))
 		}
 		queryStr.WriteString(strings.Join(condParts, " AND "))
 	}
@@ -812,7 +836,10 @@ func buildAggregate(ctx context.Context, q *query.Aggregate, pt *ParamTracker, s
 	}
 
 	if q.Where != nil {
-		cStr := BuildFilter(q.Where, q.From, pt, nil)
+		cStr, err := BuildFilter(q.Where, q.From, pt, nil)
+		if err != nil {
+			return "", err
+		}
 		if cStr != "" {
 			whereParts = append(whereParts, "("+cStr+")")
 		}
@@ -820,11 +847,11 @@ func buildAggregate(ctx context.Context, q *query.Aggregate, pt *ParamTracker, s
 
 	for _, v := range q.Include {
 		if v.Where != nil {
-			alias := v.Alias
-			if alias == "" {
-				alias = v.From
+			alias := joinAlias(v)
+			cStr, err := BuildFilter(v.Where, alias, pt, nil)
+			if err != nil {
+				return "", err
 			}
-			cStr := BuildFilter(v.Where, alias, pt, nil)
 			if cStr != "" {
 				whereParts = append(whereParts, "("+cStr+")")
 			}
@@ -863,8 +890,11 @@ func buildAggregate(ctx context.Context, q *query.Aggregate, pt *ParamTracker, s
 		var orderParts []string
 		orderKeys := sqlutil.SortedKeys(q.Order)
 		for _, k := range orderKeys {
-			v := q.Order[k]
-			orderParts = append(orderParts, fmt.Sprintf("%s %s", sqlutil.QuoteIdent(k), v))
+			dir, err := validateOrderDir(q.Order[k])
+			if err != nil {
+				return "", err
+			}
+			orderParts = append(orderParts, fmt.Sprintf("%s %s", sqlutil.QuoteIdent(k), dir))
 		}
 		queryStr.WriteString(strings.Join(orderParts, ", "))
 	}

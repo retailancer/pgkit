@@ -155,7 +155,9 @@ func (db *DB) columnResolver(ctx context.Context, table string) ([]string, error
 		if c, ok := db.columns.get(key); ok {
 			return c, nil
 		}
-		resolved, err := sqlutil.GetTableColumns(ctx, db.pool, db.opts.Schema, table)
+		lookupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		resolved, err := sqlutil.GetTableColumns(lookupCtx, db.pool, db.opts.Schema, table)
 		if err != nil {
 			return nil, fmt.Errorf("%w: table %q: %w", query.ErrColumnLookupFailed, table, err)
 		}
@@ -338,7 +340,7 @@ func (db *DB) execGet(ctx context.Context, runner dbRunner, q *query.Get, many b
 		}
 	}
 
-	if many || hasManyInclude {
+	if hasManyInclude {
 		var manyAliases []string
 		for _, inc := range q.Include {
 			if inc.Many {
@@ -445,10 +447,10 @@ func (db *DB) autoGenerateID(data map[string]any) map[string]any {
 		return data
 	}
 	if id := db.opts.IDGenerator.Generate(); id != "" {
-		if data == nil {
-			data = make(map[string]any)
-		}
-		data["id"] = id
+		cloned := make(map[string]any, len(data)+1)
+		maps.Copy(cloned, data)
+		cloned["id"] = id
+		return cloned
 	}
 	return data
 }
@@ -548,7 +550,6 @@ func (db *DB) execUpsert(ctx context.Context, runner dbRunner, q *query.Upsert, 
 	id := firstRowID(res.Data)
 	if cfg.status != nil {
 		*cfg.status = WriteStatus{
-			ID:      id,
 			Created: res.Created,
 		}
 	}
@@ -564,16 +565,27 @@ func (db *DB) execWriteAll(ctx context.Context, runner dbRunner, q query.Query, 
 	var manyIDs []string
 	switch queryVal := q.(type) {
 	case *query.Insert:
-		queryVal.Data = db.autoGenerateID(queryVal.Data)
+		cloned := *queryVal
+		cloned.Data = db.autoGenerateID(queryVal.Data)
+		q = &cloned
 	case *query.Upsert:
-		queryVal.Data = db.autoGenerateID(queryVal.Data)
+		cloned := *queryVal
+		cloned.Data = db.autoGenerateID(queryVal.Data)
+		q = &cloned
 	case *query.InsertMany:
 		if len(queryVal.Values) > 0 {
 			firstID := db.opts.IDGenerator.Generate()
 			if firstID != "" {
+				cloned := *queryVal
+				cloned.Fields = append([]string(nil), queryVal.Fields...)
+				cloned.Values = make([][]any, len(queryVal.Values))
+				for i, row := range queryVal.Values {
+					cloned.Values[i] = append([]any(nil), row...)
+				}
+
 				hasID := false
 				idIdx := -1
-				for idx, colName := range queryVal.Fields {
+				for idx, colName := range cloned.Fields {
 					if colName == "id" {
 						hasID = true
 						idIdx = idx
@@ -581,11 +593,11 @@ func (db *DB) execWriteAll(ctx context.Context, runner dbRunner, q query.Query, 
 					}
 				}
 				if !hasID {
-					queryVal.Fields = append(queryVal.Fields, "id")
+					cloned.Fields = append(cloned.Fields, "id")
 				}
 
-				manyIDs = make([]string, len(queryVal.Values))
-				for i, row := range queryVal.Values {
+				manyIDs = make([]string, len(cloned.Values))
+				for i, row := range cloned.Values {
 					var id string
 					if i == 0 {
 						id = firstID
@@ -594,17 +606,18 @@ func (db *DB) execWriteAll(ctx context.Context, runner dbRunner, q query.Query, 
 					}
 					manyIDs[i] = id
 					if !hasID {
-						queryVal.Values[i] = append(row, id)
+						cloned.Values[i] = append(row, id)
 					} else {
 						if idIdx < len(row) {
 							if row[idIdx] != nil {
 								manyIDs[i] = fmt.Sprintf("%v", row[idIdx])
 							} else {
-								queryVal.Values[i][idIdx] = id
+								cloned.Values[i][idIdx] = id
 							}
 						}
 					}
 				}
+				q = &cloned
 			}
 		}
 	}
@@ -717,6 +730,10 @@ func copyGetQuery(q *query.Get) *query.Get {
 		copyQ.Selection = make([]string, len(q.Selection))
 		copy(copyQ.Selection, q.Selection)
 	}
+	if q.Omit != nil {
+		copyQ.Omit = make([]string, len(q.Omit))
+		copy(copyQ.Omit, q.Omit)
+	}
 	if q.DistinctOn != nil {
 		copyQ.DistinctOn = make([]string, len(q.DistinctOn))
 		copy(copyQ.DistinctOn, q.DistinctOn)
@@ -741,7 +758,16 @@ func copyGetQuery(q *query.Get) *query.Get {
 }
 
 func (db *DB) count(ctx context.Context, runner dbRunner, q *query.Get) (int64, error) {
-	if db.opts.EstimateCount {
+	canEstimate := db.opts.EstimateCount && q.Where == nil
+	if canEstimate {
+		for _, inc := range q.Include {
+			if inc.Where != nil {
+				canEstimate = false
+				break
+			}
+		}
+	}
+	if canEstimate {
 		if total, ok, err := db.estimateCount(ctx, q); err != nil {
 			return 0, err
 		} else if ok {
@@ -753,6 +779,10 @@ func (db *DB) count(ctx context.Context, runner dbRunner, q *query.Get) (int64, 
 	countQ.Limit = 0
 	countQ.Offset = 0
 	countQ.ForUpdate = false
+	if len(countQ.DistinctOn) == 0 {
+		countQ.Order = nil
+		countQ.ShuffleOn = ""
+	}
 	ptCount := &builder.ParamTracker{}
 	countSQL, err := builder.Build(ctx, countQ, ptCount, db.opts.Schema, db.opts.SoftDeleteColumn, db.opts.AutoUpdatedAt, db.columnResolver)
 	if err != nil {

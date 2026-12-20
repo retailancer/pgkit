@@ -55,7 +55,6 @@ func Returning[T any](dest *[]T) returningOpt {
 
 // WriteStatus holds the outcome of a write call (such as Upsert) when passed via the Status option.
 type WriteStatus struct {
-	ID      string
 	Created bool // true if a new record was inserted; false if an existing record was updated or skipped
 }
 

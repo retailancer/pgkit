@@ -20,7 +20,10 @@ func TestBuildFilterDeterministic(t *testing.T) {
 
 	for i := 0; i < 20; i++ {
 		pt := &ParamTracker{}
-		sqlStr := BuildFilter(c, "users", pt, nil)
+		sqlStr, err := BuildFilter(c, "users", pt, nil)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
 
 		expected := `"users"."role" = $1 AND "users"."status" = $2 AND "users"."tags" IN ($3, $4)`
 		if sqlStr != expected {
@@ -53,7 +56,10 @@ func TestBuildFilterNestedGroups(t *testing.T) {
 	}
 
 	pt := &ParamTracker{}
-	sqlStr := BuildFilter(c, "users", pt, nil)
+	sqlStr, err := BuildFilter(c, "users", pt, nil)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
 
 	expected := `"users"."organization_id" = $1 AND ("users"."email" = $2 OR "users"."name" = $3)`
 	if sqlStr != expected {
@@ -71,7 +77,10 @@ func TestBuildFilterOperators(t *testing.T) {
 	}
 
 	pt := &ParamTracker{}
-	sqlStr := BuildFilter(c, "users", pt, nil)
+	sqlStr, err := BuildFilter(c, "users", pt, nil)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
 
 	expected := `"users"."status" != $1 AND "users"."age" > $2 AND "users"."attempts" <= $3 AND "users"."country" NOT IN ($4, $5)`
 	if sqlStr != expected {
@@ -87,7 +96,10 @@ func TestBuildFilterIsNullDeterministic(t *testing.T) {
 	}
 
 	pt := &ParamTracker{}
-	sqlStr := BuildFilter(c, "users", pt, nil)
+	sqlStr, err := BuildFilter(c, "users", pt, nil)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
 
 	expected := `"users"."email" IS NOT NULL AND "users"."id" IS NOT NULL AND "users"."activated_at" IS NULL AND "users"."deleted_at" IS NULL`
 	if sqlStr != expected {
@@ -103,7 +115,10 @@ func TestBuildFilterLikeAndILike(t *testing.T) {
 	}
 
 	pt := &ParamTracker{}
-	sqlStr := BuildFilter(c, "users", pt, nil)
+	sqlStr, err := BuildFilter(c, "users", pt, nil)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
 
 	expected := `"users"."name" LIKE $1 AND "users"."email" ILIKE $2`
 	if sqlStr != expected {
@@ -119,7 +134,10 @@ func TestBuildFilterContains(t *testing.T) {
 	}
 
 	pt := &ParamTracker{}
-	sqlStr := BuildFilter(c, "users", pt, nil)
+	sqlStr, err := BuildFilter(c, "users", pt, nil)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
 
 	expected := `"users"."metadata" @> $1::jsonb`
 	if sqlStr != expected {
@@ -149,7 +167,10 @@ func TestBuildFilterContainsWithArray(t *testing.T) {
 	types := map[string]string{"tags": "text[]"}
 
 	pt := &ParamTracker{}
-	sqlStr := BuildFilter(c, "posts", pt, types)
+	sqlStr, err := BuildFilter(c, "posts", pt, types)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
 
 	expected := `"posts"."tags" @> $1::text[]`
 	if sqlStr != expected {
@@ -170,7 +191,10 @@ func TestBuildFilterContainsArrayNoCast(t *testing.T) {
 	}
 
 	pt := &ParamTracker{}
-	sqlStr := BuildFilter(c, "posts", pt, nil)
+	sqlStr, err := BuildFilter(c, "posts", pt, nil)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
 
 	// Without Types, array values get no cast (only maps default to jsonb)
 	expected := `"posts"."tags" @> $1`
@@ -187,10 +211,27 @@ func TestBuildFilterContainsWithOtherOps(t *testing.T) {
 	}
 
 	pt := &ParamTracker{}
-	sqlStr := BuildFilter(c, "users", pt, nil)
+	sqlStr, err := BuildFilter(c, "users", pt, nil)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
 
 	expected := `"users"."role" = $1 AND "users"."metadata" @> $2::jsonb`
 	if sqlStr != expected {
 		t.Errorf("unexpected filter output:\ngot:  %s\nwant: %s", sqlStr, expected)
+	}
+}
+
+func TestBuildFilterContainsMarshalError(t *testing.T) {
+	c := &query.Filter{
+		Contains: map[string]any{
+			"bad": make(chan int),
+		},
+	}
+
+	pt := &ParamTracker{}
+	_, err := BuildFilter(c, "users", pt, nil)
+	if err == nil {
+		t.Fatal("expected error for unmarshalable Contains value, got nil")
 	}
 }
