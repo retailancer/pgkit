@@ -908,3 +908,50 @@ func TestSqlutilInterpolateTenPlusParams(t *testing.T) {
 		t.Errorf("Interpolate got %q, want %q", got, want)
 	}
 }
+
+func TestBuildGetWithExpressions(t *testing.T) {
+	pt := &ParamTracker{}
+	sqlStr, err := Build(context.Background(), &query.Get{
+		From:      "users",
+		Selection: []string{"id", "email"},
+		Expressions: map[string]query.Expr{
+			"plan":     "metadata->>'plan'",
+			"nickname": "COALESCE(nickname, 'Anonymous')",
+		},
+		Include: []query.Join{
+			{
+				From:      "orgs",
+				Alias:     "org",
+				Selection: []string{"id"},
+				Expressions: map[string]query.Expr{
+					"tier": "org.settings->>'tier'",
+				},
+				On: map[string]string{"org_id": "id"},
+			},
+		},
+	}, pt, "public", "", false, nil)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	want := `SELECT "users"."id", "users"."email", COALESCE(nickname, 'Anonymous') AS "nickname", metadata->>'plan' AS "plan", "org"."id" AS "org__id", org.settings->>'tier' AS "org__tier" FROM "public"."users" LEFT JOIN "public"."orgs" AS "org" ON "users"."org_id" = "org"."id"`
+	if sqlStr != want {
+		t.Errorf("unexpected SQL:\ngot:  %s\nwant: %s", sqlStr, want)
+	}
+
+	// Empty Selection with Expressions still selects table.* plus expressions.
+	pt = &ParamTracker{}
+	sqlStr, err = Build(context.Background(), &query.Get{
+		From: "users",
+		Expressions: map[string]query.Expr{
+			"plan": "metadata->>'plan'",
+		},
+	}, pt, "public", "", false, nil)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	wantAll := `SELECT "users".*, metadata->>'plan' AS "plan" FROM "public"."users"`
+	if sqlStr != wantAll {
+		t.Errorf("unexpected SQL:\ngot:  %s\nwant: %s", sqlStr, wantAll)
+	}
+}

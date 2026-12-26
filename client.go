@@ -7,12 +7,16 @@ import (
 	"github.com/retailancer/pgkit/query"
 )
 
+// Client represents a database session bound to a DB pool.
+// If a transaction is started on the client, subsequent queries run inside
+// that transaction until it is committed or rolled back.
 type Client struct {
 	id       string
 	db       *DB
 	activeTx *Tx
 }
 
+// Close rolls back any uncommitted transaction and removes the client from the DB registry.
 func (c *Client) Close() error {
 	if c.activeTx != nil {
 		_ = c.RollbackTx(context.Background())
@@ -23,10 +27,12 @@ func (c *Client) Close() error {
 	return nil
 }
 
+// CloseSilently closes the client and discards any error.
 func (c *Client) CloseSilently() {
 	_ = c.Close()
 }
 
+// StartTx begins a transaction on the client. Returns ErrTxAlreadyStarted if one is already active.
 func (c *Client) StartTx(ctx context.Context) error {
 	if c.activeTx != nil {
 		return ErrTxAlreadyStarted
@@ -45,6 +51,8 @@ func (c *Client) StartTx(ctx context.Context) error {
 	return nil
 }
 
+// CommitTx commits the active transaction on the client, rolling back on commit failure.
+// It is a no-op if no transaction is active.
 func (c *Client) CommitTx(ctx context.Context) error {
 	if c.activeTx == nil {
 		return nil
@@ -57,6 +65,8 @@ func (c *Client) CommitTx(ctx context.Context) error {
 	return err
 }
 
+// RollbackTx rolls back the active transaction on the client.
+// It is a no-op if no transaction is active.
 func (c *Client) RollbackTx(ctx context.Context) error {
 	if c.activeTx == nil {
 		return nil
@@ -66,6 +76,8 @@ func (c *Client) RollbackTx(ctx context.Context) error {
 	return err
 }
 
+// WithTx runs fn inside a transaction on the client, committing on nil error
+// and rolling back on error or panic.
 func (c *Client) WithTx(ctx context.Context, fn func(tx *Tx) error) error {
 	if err := c.StartTx(ctx); err != nil {
 		return err
@@ -84,6 +96,8 @@ func (c *Client) WithTx(ctx context.Context, fn func(tx *Tx) error) error {
 	return c.CommitTx(ctx)
 }
 
+// One fetches a single record matching q and scans it into dest.
+// Returns ErrNotFound if zero rows match, or ErrMultipleRecords if more than one matches.
 func (c *Client) One(ctx context.Context, q *query.Get, dest any) error {
 	if c.activeTx != nil {
 		return c.activeTx.One(ctx, q, dest)
@@ -95,6 +109,8 @@ func (c *Client) One(ctx context.Context, q *query.Get, dest any) error {
 	return res.Scan(dest)
 }
 
+// Many fetches all records matching q into dest (a pointer to a slice) and returns
+// the total matching count (unless SkipCount is enabled).
 func (c *Client) Many(ctx context.Context, q *query.Get, dest any) (int64, error) {
 	if c.activeTx != nil {
 		return c.activeTx.Many(ctx, q, dest)
@@ -109,6 +125,7 @@ func (c *Client) Many(ctx context.Context, q *query.Get, dest any) (int64, error
 	return res.Total, nil
 }
 
+// Count returns the number of records matching q (ignoring Limit and Offset).
 func (c *Client) Count(ctx context.Context, q *query.Get) (int64, error) {
 	if c.activeTx != nil {
 		return c.activeTx.Count(ctx, q)
@@ -153,6 +170,7 @@ func (c *Client) Insert(ctx context.Context, q *query.Insert, opts ...InsertOpti
 	return c.db.execInsert(ctx, c.db.pool, q, opts...)
 }
 
+// InsertMany inserts multiple rows in a single round trip and returns their IDs.
 func (c *Client) InsertMany(ctx context.Context, q *query.InsertMany) ([]string, error) {
 	if c.activeTx != nil {
 		return c.activeTx.InsertMany(ctx, q)
@@ -191,6 +209,8 @@ func (c *Client) Delete(ctx context.Context, q *query.Delete, opts ...DeleteOpti
 	return c.db.execDelete(ctx, c.db.pool, q, opts...)
 }
 
+// Exec executes any query.Query (such as Aggregate or write queries) and returns
+// the raw *query.Result wrapper.
 func (c *Client) Exec(ctx context.Context, q query.Query) (*query.Result, error) {
 	if c.activeTx != nil {
 		return c.activeTx.Exec(ctx, q)
@@ -198,6 +218,8 @@ func (c *Client) Exec(ctx context.Context, q query.Query) (*query.Result, error)
 	return c.db.exec(ctx, c.db.pool, q)
 }
 
+// Query is a raw SQL escape hatch that executes sql directly against the active
+// transaction (if any) or the underlying connection pool.
 func (c *Client) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
 	if c.activeTx != nil {
 		return c.activeTx.pgxTx.Query(ctx, sql, args...)

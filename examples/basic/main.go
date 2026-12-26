@@ -392,5 +392,24 @@ func run() error {
 		return fmt.Errorf("Update with RequireMatch unexpected error: %w", err)
 	}
 
+	// get with Expressions
+	fmt.Println("\n--- Fetching user with Expressions ---")
+	var userView struct {
+		ID    string `json:"id"`
+		Label string `json:"label"`
+	}
+	err = client.One(ctx, &query.Get{
+		From:      "users",
+		Selection: []string{"id"},
+		Expressions: map[string]query.Expr{
+			"label": "COALESCE(name, 'Anonymous') || ' <' || email || '>'",
+		},
+		Where: &query.Filter{Eq: map[string]any{"email": "charlie@example.com"}},
+	}, &userView)
+	if err != nil {
+		return fmt.Errorf("Get with Expressions failed: %w", err)
+	}
+	fmt.Printf("User expression view: %+v\n", userView)
+
 	return nil
 }

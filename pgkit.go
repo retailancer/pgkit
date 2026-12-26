@@ -734,6 +734,10 @@ func copyGetQuery(q *query.Get) *query.Get {
 		copyQ.Omit = make([]string, len(q.Omit))
 		copy(copyQ.Omit, q.Omit)
 	}
+	if q.Expressions != nil {
+		copyQ.Expressions = make(map[string]query.Expr, len(q.Expressions))
+		maps.Copy(copyQ.Expressions, q.Expressions)
+	}
 	if q.DistinctOn != nil {
 		copyQ.DistinctOn = make([]string, len(q.DistinctOn))
 		copy(copyQ.DistinctOn, q.DistinctOn)

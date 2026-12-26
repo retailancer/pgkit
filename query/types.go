@@ -12,9 +12,16 @@ type Get struct {
 
 	// Selection is the list of columns to select from the primary table.
 	// Each column is qualified with the table name (e.g. "users"."name").
-	// If empty or nil, all columns are selected ("table".*).
+	// If empty or nil (and Omit is empty), all columns are selected ("table".*).
 	// Cannot be used together with Omit (mutually exclusive).
 	Selection []string
+
+	// Expressions maps output aliases to raw SQL expressions to include in the
+	// SELECT list. Entries are sorted alphabetically by alias for deterministic SQL.
+	//
+	// WARNING: Values are rendered directly as raw SQL. Only use static, trusted
+	// expressions; never build them from untrusted user input.
+	Expressions map[string]Expr
 
 	// Omit is the list of columns to omit from the primary table's SELECT.
 	// When set, all columns except these are selected (denylist mode).
@@ -110,6 +117,12 @@ type Join struct {
 	// If empty or nil, all columns are auto-discovered.
 	// Cannot be used together with Omit (mutually exclusive).
 	Selection []string
+
+	// Expressions maps output aliases to raw SQL expressions for the joined table.
+	//
+	// WARNING: Values are rendered directly as raw SQL. Only use static, trusted
+	// expressions; never build them from untrusted user input.
+	Expressions map[string]Expr
 
 	// Omit is the list of columns to omit from the joined table's SELECT.
 	// When set, all columns except these are auto-discovered and selected (denylist mode).

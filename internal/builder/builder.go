@@ -197,6 +197,13 @@ func buildGet(
 		}
 	}
 
+	if len(q.Expressions) > 0 {
+		for _, alias := range sqlutil.SortedKeys(q.Expressions) {
+			expr := q.Expressions[alias]
+			selectionParts = append(selectionParts, fmt.Sprintf("%s AS %s", string(expr), sqlutil.QuoteIdent(alias)))
+		}
+	}
+
 	for _, v := range q.Include {
 		alias := v.Alias
 		if alias == "" {
@@ -248,6 +255,13 @@ func buildGet(
 		} else {
 			for _, s := range v.Selection {
 				selectionParts = append(selectionParts, fmt.Sprintf("%s AS %s", sqlutil.QuoteIdent(alias, s), sqlutil.QuoteIdent(alias+"__"+s)))
+			}
+		}
+
+		if len(v.Expressions) > 0 {
+			for _, exprAlias := range sqlutil.SortedKeys(v.Expressions) {
+				expr := v.Expressions[exprAlias]
+				selectionParts = append(selectionParts, fmt.Sprintf("%s AS %s", string(expr), sqlutil.QuoteIdent(alias+"__"+exprAlias)))
 			}
 		}
 	}

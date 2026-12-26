@@ -1170,6 +1170,7 @@ Fetches rows from a table with filtering, ordering, pagination, and joins.
 | --- | --- | --- |
 | `From` | `string` | **Required.** The primary table to query (e.g. `"users"`). |
 | `Selection` | `[]string` | Columns to select from the primary table. If empty/nil, selects all columns (`"table".*`). Cannot be used with `Omit`. |
+| `Expressions` | `map[string]Expr` | Map of output alias → raw SQL expression (e.g. `{"plan": "metadata->>'plan'"}`). Rendered as `<expr> AS "<alias>"` for clean struct scanning. |
 | `Omit` | `[]string` | Columns to omit from the primary table. All other columns are selected. Cannot be used with `Selection`. |
 | `Where` | `*Filter` | WHERE clause filter. `nil` means no filter (all rows). |
 | `Order` | `map[string]string` | ORDER BY clauses. Keys are column names, values are `"ASC"` or `"DESC"`. Sorted alphabetically at build time. Cannot be used with `ShuffleOn`. |
@@ -1219,6 +1220,7 @@ Defines a JOIN to a related table. Used within `Get.Include` or `Aggregate.Inclu
 | `From` | `string` | **Required.** The table to join (e.g. `"users"`). |
 | `Alias` | `string` | SQL alias for the joined table. Defaults to `From` if empty. Used as the key in nested result maps. |
 | `Selection` | `[]string` | Columns to select from the joined table. If empty/nil, all columns are auto-discovered from `information_schema`. Cannot be used with `Omit`. |
+| `Expressions` | `map[string]Expr` | Map of output alias → raw SQL expression for the joined table (aliased as `<alias>__<key>` so it nests into the joined object). |
 | `Omit` | `[]string` | Columns to omit from the joined table. All other columns are auto-discovered and selected. Cannot be used with `Selection`. |
 | `Many` | `bool` | If `true`, treats the join as one-to-many: duplicate parent rows are deduplicated and child rows are aggregated into a slice. |
 | `On` | `map[string]string` | **Required.** Join conditions. Keys are parent table columns (or `"table.col"` for explicit qualification), values are joined table columns. At least one condition required. |

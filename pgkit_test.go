@@ -501,3 +501,58 @@ func TestExecWriteDoesNotMutateCallerData(t *testing.T) {
 		t.Errorf("expected caller's InsertMany Fields/Values not to be mutated, got fields=%v values=%v", mq.Fields, mq.Values)
 	}
 }
+
+func TestGetWithExpressionsScansIntoStruct(t *testing.T) {
+	db := &DB{
+		opts: Options{
+			IDGenerator: identifier.NewIgnoreGenerator(),
+		},
+	}
+
+	rows := &mockRows{
+		fields: []pgconn.FieldDescription{
+			{Name: "id"},
+			{Name: "plan"},
+			{Name: "org__tier"},
+		},
+		data: [][]any{
+			{"u1", "pro", "enterprise"},
+		},
+	}
+
+	res, err := db.execGet(context.Background(), &mockRunner{rows: rows}, &query.Get{
+		From:      "users",
+		Selection: []string{"id"},
+		Expressions: map[string]query.Expr{
+			"plan": "metadata->>'plan'",
+		},
+		Include: []query.Join{
+			{
+				From:      "orgs",
+				Alias:     "org",
+				Selection: []string{"id"},
+				Expressions: map[string]query.Expr{
+					"tier": "org.settings->>'tier'",
+				},
+				On: map[string]string{"org_id": "id"},
+			},
+		},
+	}, false)
+	if err != nil {
+		t.Fatalf("execGet failed: %v", err)
+	}
+
+	var out struct {
+		ID   string `json:"id"`
+		Plan string `json:"plan"`
+		Org  struct {
+			Tier string `json:"tier"`
+		} `json:"org"`
+	}
+	if err := res.Scan(&out); err != nil {
+		t.Fatalf("Scan failed: %v", err)
+	}
+	if out.ID != "u1" || out.Plan != "pro" || out.Org.Tier != "enterprise" {
+		t.Errorf("unexpected scanned struct: %+v", out)
+	}
+}
